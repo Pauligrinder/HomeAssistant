@@ -4,7 +4,7 @@
 
 Name:       harbour-helmsman
 Summary:    Semi-native Home Assistant client
-Version:    0.6.12
+Version:    0.6.13
 Release:    1
 License:    ASL 2.0
 URL:        https://github.com
@@ -91,6 +91,9 @@ done
 %config %{_sysconfdir}/sailjail/permissions/%{name}.profile
 
 %changelog
+* Fri Dec 04 2026 Pauli Kettunen <pauligrinder@gmail.com> - 0.6.13-1
+- Fix the dashboard page failing to load. Sailfish 5.2 tabs are TabView and TabBar.
+
 * Fri Dec 04 2026 Pauli Kettunen <pauligrinder@gmail.com> - 0.6.12-1
 - Swipeable dashboard tabs, registry names, and compact inline tile controls.
 - Cover opening/closing stays visible, and area tiles show sensors and alerts.
