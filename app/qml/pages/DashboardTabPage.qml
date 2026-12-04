@@ -1,20 +1,15 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
-import Sailfish.Silica.private 1.0
 import "../dashboard"
 
-// One dashboard view inside the horizontal tab pager.
+// One dashboard view inside the horizontal tab pager. The surrounding
+// TabItem owns the page size and slides the tab strip with this pulley.
 SilicaFlickable {
     id: flick
     property var page
     property var viewData: ({})
-    // The pager sizes a page from implicitWidth/implicitHeight. Left unset,
-    // a SilicaFlickable is 0×0: the icons still draw in the header, and the
-    // body and its pulley have nothing to show.
-    implicitWidth: PagedView.contentWidth
-    implicitHeight: PagedView.contentHeight
-    // Lets the tab bar slide behind the pulley while it is pulled.
-    readonly property real _yOffset: pullDownMenu ? contentY - originY : 0
+    // Height of the tab strip covering the top of this flickable.
+    property int topInset: 0
     clip: !pullDownMenu
     readonly property var dashboard: page ? page.dashboard : null
     readonly property bool panelMap: page ? page.viewIsPanelMap(viewData) : false
@@ -51,7 +46,7 @@ SilicaFlickable {
     Column {
         id: column
         width: parent.width
-        y: flick.panelMap ? 0 : Theme.paddingSmall
+        y: flick.topInset + (flick.panelMap ? 0 : Theme.paddingSmall)
         spacing: Theme.paddingMedium
 
         Flow {

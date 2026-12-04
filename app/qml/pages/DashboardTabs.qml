@@ -9,7 +9,11 @@ import "../dashboard"
 Item {
     id: tabs
     property var page
-    readonly property Item currentItem: view.currentItem
+    // The pager's current item is the TabItem. Scrolling follows the flickable inside it.
+    readonly property Item currentItem: {
+        var item = view.currentItem
+        return item && item.flickable ? item.flickable : item
+    }
     readonly property int tabCount: page && page.tabViews ? page.tabViews.length : 0
     readonly property bool swipeBlocked: {
         var views = page ? page.tabViews : []
@@ -125,9 +129,24 @@ Item {
             }
         }
 
-        delegate: DashboardTabPage {
-            page: tabs.page
-            viewData: modelData && modelData.view ? modelData.view : ({})
+        // TabItem grows to the full pager height when its flickable has a pulley,
+        // and reports _yOffset so the tab strip slides down with the page.
+        // The opened menu then sits above the tabs.
+        delegate: Private.TabItem {
+            id: tabItem
+            flickable: tabPage
+            readonly property int underTabs: {
+                var slot = PagedView.contentHeight
+                return (slot > 1 && height > slot) ? Math.round(height - slot) : 0
+            }
+
+            DashboardTabPage {
+                id: tabPage
+                anchors.fill: parent
+                page: tabs.page
+                viewData: modelData && modelData.view ? modelData.view : ({})
+                topInset: tabItem.underTabs
+            }
         }
 
         onCurrentIndexChanged: {
