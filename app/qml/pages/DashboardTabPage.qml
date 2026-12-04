@@ -1,5 +1,6 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
+import Sailfish.Silica.private 1.0
 import "../dashboard"
 
 // One dashboard view inside the horizontal tab pager.
@@ -7,6 +8,14 @@ SilicaFlickable {
     id: flick
     property var page
     property var viewData: ({})
+    // The pager sizes a page from implicitWidth/implicitHeight. Left unset,
+    // a SilicaFlickable is 0×0: the icons still draw in the header, and the
+    // body and its pulley have nothing to show.
+    implicitWidth: PagedView.contentWidth
+    implicitHeight: PagedView.contentHeight
+    // Lets the tab bar slide behind the pulley while it is pulled.
+    readonly property real _yOffset: pullDownMenu ? contentY - originY : 0
+    clip: !pullDownMenu
     readonly property var dashboard: page ? page.dashboard : null
     readonly property bool panelMap: page ? page.viewIsPanelMap(viewData) : false
     readonly property var paged: page ? page.pagedView(viewData, page.cardPage) : ({})
@@ -28,12 +37,14 @@ SilicaFlickable {
 
     contentHeight: panelMap ? height : (column.y + column.height + Theme.paddingLarge)
     interactive: !panelMap
-    clip: true
 
     DashboardPullDown {
+        id: pulley
         page: flick.page
         blocked: flick.panelMap
     }
+
+    Component.onCompleted: flick.pullDownMenu = pulley
 
     VerticalScrollDecorator {}
 
