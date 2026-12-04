@@ -93,6 +93,7 @@ done
 %changelog
 * Fri Dec 04 2026 Pauli Kettunen <pauligrinder@gmail.com> - 0.6.14-1
 - Dashboard tabs fill the page, share the width evenly, and open the pulley above the tabs.
+- Views are built before they are swiped to, so changing tabs stays smooth.
 
 * Fri Dec 04 2026 Pauli Kettunen <pauligrinder@gmail.com> - 0.6.13-1
 - Fix the dashboard page failing to load. Sailfish 5.2 tabs are TabView and TabBar.

@@ -42,7 +42,9 @@ Item {
         id: view
         anchors.fill: parent
         interactive: !tabs.swipeBlocked
-        cacheSize: 1
+        // Build every view up front. The default cache creates the next page
+        // during the drag, which is the hitch while swiping.
+        cacheSize: Math.max(1, count)
         model: page && page.showViewTabs ? page.tabViews : []
 
         header: Item {
@@ -134,6 +136,9 @@ Item {
         // The opened menu then sits above the tabs.
         delegate: Private.TabItem {
             id: tabItem
+            // Keep a built page. Otherwise a view that is not on screen is
+            // dropped after a short while and the next swipe builds it again.
+            allowDeletion: false
             flickable: tabPage
             readonly property int underTabs: {
                 var slot = PagedView.contentHeight
