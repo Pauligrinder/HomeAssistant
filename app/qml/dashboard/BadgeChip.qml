@@ -41,34 +41,46 @@ Rectangle {
             return custom
         return dashboard.entityIcon(pill.entityId, custom)
     }
+    readonly property string configuredLabel: {
+        if (!dashboard || pill.entityId.length === 0 || pill.rev < 0)
+            return ""
+        if (pill.badge && typeof pill.badge === "object"
+                && pill.badge.name !== undefined && pill.badge.name !== null && pill.badge.name !== "")
+            return dashboard.configuredName(pill.entityId, pill.badge.name)
+        return dashboard.friendlyName(pill.entityId)
+    }
+    readonly property bool nameConfigured: !!(pill.badge && typeof pill.badge === "object"
+                                              && pill.badge.name !== undefined
+                                              && pill.badge.name !== null && pill.badge.name !== "")
     readonly property string labelText: {
-        var configuredName = (pill.badge && typeof pill.badge === "object" && pill.badge.name)
-                             ? String(pill.badge.name) : ""
         var showState = !(pill.badge && typeof pill.badge === "object"
                           && pill.badge.show_state === false)
         var showName = !!(pill.badge && typeof pill.badge === "object"
                           && (pill.badge.show_name === true
-                              || (configuredName.length > 0 && !showState)))
+                              || (pill.nameConfigured && !showState)))
         if (pill.rev < 0 || !dashboard || pill.entityId.length === 0)
-            return configuredName
-        // Prefer an explicit badge name — HA shows the name for named
-        // automation/script badges, not a generic Run/On label.
+            return pill.configuredLabel
         if (showName)
-            return configuredName.length ? configuredName
-                                         : dashboard.friendlyName(pill.entityId)
-        if (configuredName.length > 0 && pill.entityId.indexOf("script.") === 0)
-            return configuredName
+            return pill.configuredLabel
+        if (pill.nameConfigured && pill.entityId.indexOf("script.") === 0)
+            return pill.configuredLabel
         if (pill.entityId.indexOf("script.") === 0)
             return i18n.translation("run")
         if (showState)
             return dashboard.formatState(pill.entityId)
-        return configuredName.length ? configuredName
-                                     : dashboard.friendlyName(pill.entityId)
+        return pill.configuredLabel
+    }
+    readonly property bool shown: {
+        if (pill.entityId.length === 0 || pill.labelText.length === 0)
+            return false
+        if (!dashboard || pill.rev < 0)
+            return true
+        return !!dashboard.entityEntryVisible(pill.badge)
     }
 
-    height: Theme.itemSizeExtraSmall
+    height: shown ? Theme.itemSizeExtraSmall : 0
     radius: height / 2
-    width: Math.ceil(content.implicitWidth + Theme.paddingMedium * 2)
+    width: shown ? Math.ceil(content.implicitWidth + Theme.paddingMedium * 2) : 0
     color: Theme.rgba(Theme.primaryColor,
                       Theme.colorScheme === Theme.LightOnDark ? 0.20 : 0.10)
     opacity: {
@@ -77,19 +89,14 @@ Rectangle {
             base = 0.45
         return tapArea.pressed && tapArea.enabled ? base * 0.6 : base
     }
-    visible: {
-        if (pill.entityId.length === 0 || pill.labelText.length === 0)
-            return false
-        if (!dashboard || pill.rev < 0)
-            return true
-        return !!dashboard.entityEntryVisible(pill.badge)
-    }
+    visible: shown
 
     Row {
         id: content
         anchors.verticalCenter: parent.verticalCenter
         x: Theme.paddingMedium
         spacing: Theme.paddingSmall
+        visible: pill.shown
 
         MdiIcon {
             visible: pill.iconName.length > 0
@@ -120,7 +127,7 @@ Rectangle {
     MouseArea {
         id: tapArea
         anchors.fill: parent
-        enabled: pill.entityId.length > 0
+        enabled: pill.shown && pill.entityId.length > 0
         onClicked: pill.clicked(pill.entityId)
     }
 }

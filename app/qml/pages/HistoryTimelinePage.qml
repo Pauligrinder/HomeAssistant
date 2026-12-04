@@ -60,6 +60,13 @@ Page {
                 enabled: !page.loading
                 onClicked: page.refresh()
             }
+
+            HistoryGraph {
+                width: parent.width
+                dashboard: page.dashboard
+                entityId: page.entityId
+                hours: 24
+            }
         }
 
         ViewPlaceholder {

@@ -51,6 +51,7 @@ CardChrome {
         visible: root.vertical
 
         MouseArea {
+            z: 2
             anchors.horizontalCenter: parent.horizontalCenter
             width: vIcon.width
             height: vIcon.height
@@ -107,6 +108,7 @@ CardChrome {
         visible: !root.vertical
 
         MouseArea {
+            z: 2
             width: hIcon.width
             height: hIcon.height
             anchors.verticalCenter: parent.verticalCenter

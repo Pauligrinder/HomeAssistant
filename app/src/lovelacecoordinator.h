@@ -127,6 +127,12 @@ public slots:
     QVariantMap entity(const QString &entityId) const;
     QString entityState(const QString &entityId) const;
     QString friendlyName(const QString &entityId, const QString &fallback = QString()) const;
+    // Entity registry name only (name, else original_name), without the device prefix.
+    QString entityOnlyName(const QString &entityId) const;
+    // Lovelace name config: a string, {type: entity|device|area|text}, or a list of those.
+    QString configuredName(const QString &entityId, const QVariant &nameConfig) const;
+    QString deviceIdFor(const QString &entityId) const;
+    QVariantMap entityRecord(const QString &entityId) const;
     QString entityIcon(const QString &entityId, const QString &fallback = QString()) const;
     QString domainOf(const QString &entityId) const;
     bool isOn(const QString &entityId) const;
@@ -295,6 +301,7 @@ private:
     void requestFrontendDefaults();
     void requestAreas();
     void requestEntityRegistry();
+    void requestDeviceRegistry();
     void requestEntityIcons();
     void maybeRequestInitialConfig();
     void applyStates(const QVariant &result);
@@ -313,6 +320,9 @@ private:
     void applyUser(const QVariant &result);
     void applyAreas(const QVariant &result);
     void applyEntityRegistry(const QVariant &result);
+    void applyDeviceRegistry(const QVariant &result);
+    QString deviceName(const QString &deviceId) const;
+    QString nameFromConfig(const QString &entityId, const QVariant &nameConfig) const;
     void applyIconResources(const QString &category, const QVariant &result);
     void bumpStatesRevision();
     QStringList serviceEntityIds(const QVariantMap &data, const QString &entityId) const;
@@ -391,6 +401,8 @@ private:
     int m_frontendSystemDataId;
     int m_areasId;
     int m_entityRegistryId;
+    int m_deviceRegistryId;
+    int m_subscribeDevicesId;
     int m_entityComponentIconsId;
     int m_entityIconsId;
     int m_subscribeRegistryId;
@@ -439,6 +451,7 @@ private:
     QSet<QString> m_conditionEntities;
     bool m_needsBroadStateBump;
     QHash<QString, QVariantMap> m_entityRegistry;
+    QHash<QString, QVariantMap> m_devices;
     QVariantMap m_entityComponentIcons;
     QVariantMap m_entityIcons;
     QHash<QString, QString> m_mediaCache;

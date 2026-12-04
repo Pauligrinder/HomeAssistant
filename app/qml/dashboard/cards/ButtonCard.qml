@@ -80,14 +80,27 @@ CardChrome {
         return Theme.primaryColor
     }
 
-    MdiIcon {
+    Item {
         visible: root.showIcon
         x: (parent.width - width) / 2
-        mdiIcons: root.mdiIcons
-        name: root.iconName
-        iconColor: root.iconTint
         width: root.showIcon ? Math.min(root.iconPixelSize, parent.width) : 0
         height: width
+        z: 2
+
+        MdiIcon {
+            anchors.fill: parent
+            mdiIcons: root.mdiIcons
+            name: root.iconName
+            iconColor: root.iconTint
+            width: parent.width
+            height: width
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            enabled: root.entityId.length > 0 || !!(card && card.icon_tap_action)
+            onClicked: root.iconTap()
+        }
     }
     Label {
         width: parent.width

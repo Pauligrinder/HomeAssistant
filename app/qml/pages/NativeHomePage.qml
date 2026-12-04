@@ -114,6 +114,10 @@ Page {
     }
     readonly property bool onSubview: !!(page.boundView && page.boundView.subview)
     readonly property bool showViewTabs: !page.onSubview && page.tabViews.length > 1
+    property Component promptComponent: webviewPromptComp
+    property Component emptyComponent: emptyComp
+    readonly property var activeScroll: (page.showViewTabs && viewTabs.currentItem)
+                                        ? viewTabs.currentItem : flick
     property int returnViewIndex: 0
     // View background wins over the dashboard-wide background.
     readonly property var backgroundConfig: {
@@ -304,6 +308,7 @@ Page {
                     picked.push(cards[c])
                 built.push({
                                title: section.title,
+                               icon: section.icon,
                                type: section.type,
                                visibility: section.visibility,
                                cards: picked
@@ -387,6 +392,46 @@ Page {
     function viewShowIconAndTitle(view) {
         return !!(view && view.show_icon_and_title && page.viewHasIcon(view)
                   && view.title && String(view.title).length)
+    }
+
+    function viewIsPanelMap(view) {
+        if (!view || String(view.type || "") !== "panel")
+            return false
+        var cards = view.cards || []
+        if (!cards.length)
+            return false
+        return String(cards[0].type || "") === "map"
+    }
+
+    function viewBlocksTabSwipe(view) {
+        if (!view)
+            return false
+        if (page.viewIsPanelMap(view))
+            return true
+        var t = String(view.type || "").toLowerCase()
+        return t === "horizontal-stack" || t.indexOf("horizontal-layout") >= 0
+    }
+
+    function tabPositionForView(viewIndex) {
+        var tabs = page.tabViews
+        if (!tabs)
+            return -1
+        for (var i = 0; i < tabs.length; ++i) {
+            if (tabs[i] && tabs[i].index === viewIndex)
+                return i
+        }
+        return -1
+    }
+
+    function anyBadgeShown(view, revision) {
+        var rev = revision
+        if (!view || !view.badges || !view.badges.length || !dashboard)
+            return false
+        for (var i = 0; i < view.badges.length; ++i) {
+            if (dashboard.entityEntryVisible(view.badges[i]))
+                return true
+        }
+        return false
     }
 
     function viewTabTitle(view) {
@@ -717,66 +762,35 @@ Page {
         z: -1
         dashboard: page.dashboard
         background: page.backgroundConfig
-        contentHeight: flick.contentHeight
-        contentY: flick.contentY
+        contentHeight: page.activeScroll ? page.activeScroll.contentHeight : 0
+        contentY: page.activeScroll ? page.activeScroll.contentY : 0
+    }
+
+    DashboardTabs {
+        id: viewTabs
+        z: 1
+        page: page
+        anchors.bottomMargin: page.cardPageCount > 1
+                             ? Theme.itemSizeSmall + Theme.paddingMedium : 0
     }
 
     SilicaFlickable {
         id: flick
+        visible: !page.showViewTabs
         anchors.fill: parent
         anchors.bottomMargin: page.cardPageCount > 1
                              ? Theme.itemSizeSmall + Theme.paddingMedium : 0
         contentHeight: page.panelMapView ? height : (column.y + column.height + Theme.paddingLarge)
         // Panel maps are interactive MapLibre; vertical flick would steal pans.
-        interactive: !page.panelMapView
+        interactive: !page.panelMapView && !page.showViewTabs
         clip: true
         // Keep the ambience / background visible between cards.
         // (SilicaFlickable is transparent by default.)
 
-        PullDownMenu {
-            // Panel maps consume the top drag for map gestures; this menu
-            // cannot be pulled there, so hide it and rely on back-swipe.
-            visible: !page.panelMapView
-            enabled: !page.panelMapView
-            MenuItem {
-                text: i18n.translation("edit_dashboard")
-                visible: {
-                    if (!dashboard)
-                        return false
-                    // These reads keep the binding live as the user and the
-                    // dashboard mode arrive.
-                    dashboard.userIsAdmin
-                    dashboard.dashboards
-                    dashboard.switcherItems
-                    return dashboard.canEditDashboard(page.boundPath)
-                }
-                onClicked: page.openEditDashboard()
-            }
-            MenuItem {
-                text: i18n.translation("change_dashboard")
-                visible: !!(dashboard && dashboard.switcherItems
-                            && dashboard.switcherItems.length > 1)
-                onClicked: page.openDashboardSwitcher()
-            }
-            MenuItem {
-                text: i18n.translation("toggle_native_web_dashboard")
-                visible: !!(hassClient && hassClient.dashboardModeToggleEnabled)
-                onClicked: {
-                    if (hassClient)
-                        hassClient.nativeDashboardEnabled = !hassClient.nativeDashboardEnabled
-                }
-            }
-            MenuItem {
-                text: i18n.translation("settings")
-                onClicked: page.openSettings()
-            }
-            MenuItem {
-                text: i18n.translation("refresh")
-                onClicked: {
-                    if (dashboard)
-                        dashboard.refresh()
-                }
-            }
+        DashboardPullDown {
+            // Panel maps consume the top drag for map gestures.
+            page: page
+            blocked: page.panelMapView
         }
 
         VerticalScrollDecorator {}
@@ -827,8 +841,9 @@ Page {
 
             Flickable {
                 id: tabFlick
-                // Match HA: tabs only when 2+ non-subview, visible views.
-                visible: page.showViewTabs
+                // Swipeable tabs live in DashboardTabs. This strip stays so
+                // viewFillHeight can still see a zero-height placeholder.
+                visible: false
                 width: parent.width
                 height: visible ? Theme.itemSizeSmall : 0
                 // Non-primary dashboards show the Silica back indicator; keep
@@ -908,8 +923,10 @@ Page {
                 spacing: Theme.paddingMedium
                 // A chained && yields undefined for a view without badges, which
                 // QML refuses to assign and leaves the row taking up space.
-                visible: !!(page.boundView && page.boundView.badges
-                            && page.boundView.badges.length)
+                visible: {
+                    var rev = dashboard ? dashboard.statesRevision : 0
+                    return page.anyBadgeShown(page.boundView, rev)
+                }
                 Repeater {
                     model: page.boundView ? page.boundView.badges : []
                     BadgeChip {
@@ -945,6 +962,7 @@ Page {
 
             Loader {
                 id: viewLoader
+                active: !page.showViewTabs
                 width: page.panelMapView ? parent.width : parent.width - 2 * Theme.horizontalPageMargin
                 anchors.horizontalCenter: parent.horizontalCenter
                 sourceComponent: {
@@ -979,7 +997,8 @@ Page {
             enabled: page.cardPage > 0
             onClicked: {
                 page.cardPage = Math.max(0, page.cardPage - 1)
-                flick.contentY = 0
+                if (page.activeScroll)
+                    page.activeScroll.contentY = 0
             }
         }
         IconButton {
@@ -989,7 +1008,8 @@ Page {
             enabled: page.cardPage + 1 < page.cardPageCount
             onClicked: {
                 page.cardPage = Math.min(page.cardPageCount - 1, page.cardPage + 1)
-                flick.contentY = 0
+                if (page.activeScroll)
+                    page.activeScroll.contentY = 0
             }
         }
     }
@@ -997,7 +1017,7 @@ Page {
     Component {
         id: webviewPromptComp
         Column {
-            width: viewLoader.width
+            width: parent.width
             spacing: Theme.paddingLarge
 
             Label {
@@ -1020,7 +1040,7 @@ Page {
     Component {
         id: emptyComp
         Item {
-            width: viewLoader.width
+            width: parent.width
             height: Theme.itemSizeLarge
             // lastError is shown by the label above the loader.
             visible: !(dashboard && dashboard.lastError && dashboard.lastError.length)
@@ -1041,8 +1061,9 @@ Page {
     Component {
         id: sectionsComp
         SectionsLayout {
-            width: viewLoader.width
-            view: page.displayView
+            width: parent.width
+            property var sourceView: page.displayView
+            view: sourceView
             dashboard: page.dashboard
             hassClient: page.hassClient
             mdiIcons: page.mdiIcons
@@ -1052,8 +1073,9 @@ Page {
     Component {
         id: masonryComp
         MasonryLayout {
-            width: viewLoader.width
-            view: page.displayView
+            width: parent.width
+            property var sourceView: page.displayView
+            view: sourceView
             dashboard: page.dashboard
             hassClient: page.hassClient
             mdiIcons: page.mdiIcons
@@ -1063,8 +1085,9 @@ Page {
     Component {
         id: horizontalComp
         HorizontalLayout {
-            width: viewLoader.width
-            view: page.displayView
+            width: parent.width
+            property var sourceView: page.displayView
+            view: sourceView
             dashboard: page.dashboard
             hassClient: page.hassClient
             mdiIcons: page.mdiIcons
@@ -1074,8 +1097,9 @@ Page {
     Component {
         id: verticalComp
         VerticalLayout {
-            width: viewLoader.width
-            view: page.displayView
+            width: parent.width
+            property var sourceView: page.displayView
+            view: sourceView
             dashboard: page.dashboard
             hassClient: page.hassClient
             mdiIcons: page.mdiIcons
@@ -1085,10 +1109,11 @@ Page {
     Component {
         id: panelComp
         PanelLayout {
-            width: viewLoader.width
+            width: parent.width
             fillHeight: page.viewFillHeight
             topContentInset: page.mapUnderNotch ? page.topCutoutInset : 0
-            view: page.displayView
+            property var sourceView: page.displayView
+            view: sourceView
             dashboard: page.dashboard
             hassClient: page.hassClient
             mdiIcons: page.mdiIcons
@@ -1098,8 +1123,9 @@ Page {
     Component {
         id: sidebarComp
         SidebarLayout {
-            width: viewLoader.width
-            view: page.displayView
+            width: parent.width
+            property var sourceView: page.displayView
+            view: sourceView
             dashboard: page.dashboard
             hassClient: page.hassClient
             mdiIcons: page.mdiIcons

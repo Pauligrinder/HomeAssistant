@@ -137,6 +137,30 @@ CardChrome {
                         width: Theme.iconSizeSmall
                         height: Theme.iconSizeSmall
 
+                        MouseArea {
+                            anchors.fill: parent
+                            z: 2
+                            enabled: entityId.length > 0
+                            onClicked: {
+                                if (!dashboard || !entityId.length)
+                                    return
+                                var action = (modelData && modelData.icon_tap_action)
+                                        ? modelData.icon_tap_action : null
+                                if (action) {
+                                    dashboard.performAction(action, entityId)
+                                    return
+                                }
+                                if (dashboard.isToggleable(entityId)) {
+                                    dashboard.toggle(entityId)
+                                    return
+                                }
+                                var card = { "entity": entityId }
+                                if (typeof modelData === "object" && modelData.tap_action)
+                                    card.tap_action = modelData.tap_action
+                                dashboard.handleCardTap(card)
+                            }
+                        }
+
                         MdiIcon {
                             anchors.fill: parent
                             width: Theme.iconSizeSmall
