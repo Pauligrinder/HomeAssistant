@@ -228,6 +228,27 @@ CardChrome {
                         dashboard: root.dashboard
                         entityId: row.entityId
                     }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        z: 2
+                        enabled: row.entityId.length > 0
+                        onClicked: {
+                            if (!dashboard || !row.entityId.length)
+                                return
+                            var action = entry.icon_tap_action
+                            if (action) {
+                                dashboard.performAction(root.mergeConfirmation(action), row.entityId)
+                                return
+                            }
+                            if (dashboard.isToggleable(row.entityId)) {
+                                dashboard.toggle(row.entityId)
+                                return
+                            }
+                            dashboard.performAction(entry.tap_action || { "action": "more-info" },
+                                                   row.entityId)
+                        }
+                    }
                 }
 
                 Label {

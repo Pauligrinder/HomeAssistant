@@ -4,7 +4,7 @@ CONFIG += sailfishapp
 QT += network gui positioning dbus qml quick
 LIBS += -ldl
 
-VERSION = 0.6.11
+VERSION = 0.6.12
 DEFINES += APP_VERSION=\\\"$$VERSION\\\"
 
 # Private MapLibre libs shipped under /usr/share/harbour-helmsman/lib

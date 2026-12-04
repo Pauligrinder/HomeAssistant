@@ -203,6 +203,8 @@ Column {
             property var feature
             property string entityId
             property var dashboard
+            // Silica's Switch grows to the row. Keep the inline one a small trailing control.
+            width: bar.compact ? Theme.itemSizeLarge : Math.min(implicitWidth, parent ? parent.width : implicitWidth)
             automaticCheck: false
             checked: (dashboard && bar.rev >= 0) ? dashboard.isOn(entityId) : false
             onClicked: if (dashboard) dashboard.toggle(entityId)
@@ -237,9 +239,11 @@ Column {
     Component {
         id: numericComp
         Row {
+            id: numericRow
             property var feature
             property string entityId
             property var dashboard
+            width: bar.compact ? implicitWidth : (parent ? parent.width : Screen.width)
             spacing: Theme.paddingSmall
             function attrName() {
                 var t = feature && feature.type ? feature.type : ""
@@ -247,32 +251,69 @@ Column {
                     return "humidity"
                 return "temperature"
             }
-            function current() {
-                return (dashboard && bar.rev >= 0) ? Number(dashboard.attribute(entityId, attrName())) : 0
+            function stepSize() {
+                var fromFeature = feature && feature.step !== undefined ? Number(feature.step) : NaN
+                if (isFinite(fromFeature) && fromFeature > 0)
+                    return fromFeature
+                var fromEntity = (dashboard && bar.rev >= 0)
+                        ? Number(dashboard.attribute(entityId, "target_temp_step")) : NaN
+                if (attrName() === "humidity")
+                    return 1
+                if (isFinite(fromEntity) && fromEntity > 0)
+                    return fromEntity
+                return 0.5
             }
-            Button {
-                text: "−"
-                onClicked: {
-                    var domain = dashboard.domainOf(entityId)
-                    var service = attrName() === "humidity" ? "set_humidity" : "set_temperature"
-                    var data = {}
-                    data[attrName()] = current() - 1
-                    dashboard.callService(domain, service, data, entityId)
-                }
+            function current() {
+                var n = (dashboard && bar.rev >= 0) ? Number(dashboard.attribute(entityId, attrName())) : NaN
+                return isFinite(n) ? n : 0
+            }
+            function unit() {
+                if (!dashboard || bar.rev < 0)
+                    return ""
+                if (attrName() === "humidity")
+                    return "%"
+                var u = dashboard.attribute(entityId, "temperature_unit")
+                return u ? String(u) : ""
+            }
+            function formatValue(n) {
+                var step = stepSize()
+                var text = step < 1 ? n.toFixed(1) : String(Math.round(n))
+                var u = unit()
+                return u.length ? (text + " " + u) : text
+            }
+            function nudge(delta) {
+                if (!dashboard)
+                    return
+                var domain = dashboard.domainOf(entityId)
+                var service = attrName() === "humidity" ? "set_humidity" : "set_temperature"
+                var data = {}
+                var next = current() + delta
+                data[attrName()] = Math.round(next * 10) / 10
+                dashboard.callService(domain, service, data, entityId)
+            }
+            IconButton {
+                width: Theme.itemSizeSmall
+                height: Theme.itemSizeSmall
+                icon.source: "image://theme/icon-m-remove"
+                onClicked: numericRow.nudge(-numericRow.stepSize())
             }
             Label {
+                width: bar.compact
+                       ? Math.max(Theme.itemSizeSmall, implicitWidth)
+                       : Math.max(Theme.itemSizeSmall,
+                                  numericRow.width - 2 * Theme.itemSizeSmall - 2 * numericRow.spacing)
                 anchors.verticalCenter: parent.verticalCenter
-                text: String(current())
+                horizontalAlignment: Text.AlignHCenter
+                truncationMode: TruncationMode.Fade
+                text: numericRow.formatValue(numericRow.current())
+                color: Theme.primaryColor
+                font.pixelSize: Theme.fontSizeSmall
             }
-            Button {
-                text: "+"
-                onClicked: {
-                    var domain = dashboard.domainOf(entityId)
-                    var service = attrName() === "humidity" ? "set_humidity" : "set_temperature"
-                    var data = {}
-                    data[attrName()] = current() + 1
-                    dashboard.callService(domain, service, data, entityId)
-                }
+            IconButton {
+                width: Theme.itemSizeSmall
+                height: Theme.itemSizeSmall
+                icon.source: "image://theme/icon-m-add"
+                onClicked: numericRow.nudge(numericRow.stepSize())
             }
         }
     }
@@ -495,31 +536,58 @@ Column {
                                       { "volume_level": next }, entityId)
             }
 
-            Button {
-                visible: parent.showMute
-                preferredWidth: Theme.buttonWidthExtraSmall
-                height: Theme.itemSizeExtraSmall
-                text: parent.muted ? "Unmute" : "Mute"
-                onClicked: {
-                    if (!dashboard)
-                        return
-                    dashboard.callService("media_player", "volume_mute",
-                                          { "is_volume_muted": !parent.muted }, entityId)
+            Item {
+                visible: parent.volumeButtons
+                width: Theme.itemSizeSmall
+                height: Theme.itemSizeSmall
+                MdiIcon {
+                    anchors.centerIn: parent
+                    width: Theme.iconSizeSmall
+                    mdiIcons: bar.mdiIcons
+                    name: "mdi:volume-minus"
+                    iconColor: Theme.primaryColor
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: parent.parent.nudgeVolume(-parent.parent.stepPct)
                 }
             }
-            Button {
-                visible: parent.volumeButtons
-                preferredWidth: Theme.buttonWidthExtraSmall
-                height: Theme.itemSizeExtraSmall
-                text: "−"
-                onClicked: parent.nudgeVolume(-parent.stepPct)
+            Item {
+                visible: parent.showMute
+                width: Theme.itemSizeSmall
+                height: Theme.itemSizeSmall
+                MdiIcon {
+                    anchors.centerIn: parent
+                    width: Theme.iconSizeSmall
+                    mdiIcons: bar.mdiIcons
+                    name: parent.parent.muted ? "mdi:volume-off" : "mdi:volume-high"
+                    iconColor: Theme.primaryColor
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: {
+                        if (!dashboard)
+                            return
+                        dashboard.callService("media_player", "volume_mute",
+                                              { "is_volume_muted": !parent.parent.muted }, entityId)
+                    }
+                }
             }
-            Button {
+            Item {
                 visible: parent.volumeButtons
-                preferredWidth: Theme.buttonWidthExtraSmall
-                height: Theme.itemSizeExtraSmall
-                text: "+"
-                onClicked: parent.nudgeVolume(parent.stepPct)
+                width: Theme.itemSizeSmall
+                height: Theme.itemSizeSmall
+                MdiIcon {
+                    anchors.centerIn: parent
+                    width: Theme.iconSizeSmall
+                    mdiIcons: bar.mdiIcons
+                    name: "mdi:volume-plus"
+                    iconColor: Theme.primaryColor
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: parent.parent.nudgeVolume(parent.parent.stepPct)
+                }
             }
             Button {
                 visible: !parent.volumeButtons && parent.hasControl("media_previous_track")

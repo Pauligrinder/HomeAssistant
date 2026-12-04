@@ -673,6 +673,10 @@ bool transitionalStateMatches(const QString &expected, const QString &actual)
         return actual == QLatin1String("opening");
     if (expected == QLatin1String("closed"))
         return actual == QLatin1String("closing");
+    if (expected == QLatin1String("opening"))
+        return actual == QLatin1String("open") || actual == QLatin1String("opening");
+    if (expected == QLatin1String("closing"))
+        return actual == QLatin1String("closed") || actual == QLatin1String("closing");
     if (expected == QLatin1String("unlocked"))
         return actual == QLatin1String("unlocking");
     if (expected == QLatin1String("locked"))
@@ -714,6 +718,8 @@ LovelaceCoordinator::LovelaceCoordinator(QObject *parent)
     , m_frontendSystemDataId(0)
     , m_areasId(0)
     , m_entityRegistryId(0)
+    , m_deviceRegistryId(0)
+    , m_subscribeDevicesId(0)
     , m_entityComponentIconsId(0)
     , m_entityIconsId(0)
     , m_subscribeRegistryId(0)
@@ -1169,8 +1175,10 @@ void LovelaceCoordinator::stop()
     m_subscribeLovelaceId = 0;
     m_subscribePanelsId = 0;
     m_subscribeRegistryId = 0;
+    m_subscribeDevicesId = 0;
     m_dashboardsId = 0;
     m_entityRegistryId = 0;
+    m_deviceRegistryId = 0;
     m_entityComponentIconsId = 0;
     m_entityIconsId = 0;
     m_panelsId = 0;
@@ -1229,6 +1237,8 @@ void LovelaceCoordinator::clearForLogout()
     m_startupHold = false;
     m_configRequestPath.clear();
     m_dashboards.clear();
+    m_entityRegistry.clear();
+    m_devices.clear();
     m_panels.clear();
     m_switcherItems.clear();
     m_frigateStreamPathRequests.clear();
@@ -1339,6 +1349,7 @@ void LovelaceCoordinator::subscribeAll()
         requestFrontendDefaults();
         requestAreas();
         requestEntityRegistry();
+        requestDeviceRegistry();
         requestEntityIcons();
         fetchEnergyPrefs();
     }
@@ -1362,6 +1373,11 @@ void LovelaceCoordinator::subscribeAll()
     subRegistry.insert(QStringLiteral("type"), QStringLiteral("subscribe_events"));
     subRegistry.insert(QStringLiteral("event_type"), QStringLiteral("entity_registry_updated"));
     m_subscribeRegistryId = m_socket->sendCommand(subRegistry);
+
+    QJsonObject subDevices;
+    subDevices.insert(QStringLiteral("type"), QStringLiteral("subscribe_events"));
+    subDevices.insert(QStringLiteral("event_type"), QStringLiteral("device_registry_updated"));
+    m_subscribeDevicesId = m_socket->sendCommand(subDevices);
 }
 
 void LovelaceCoordinator::requestDashboards()
@@ -1477,6 +1493,15 @@ void LovelaceCoordinator::requestEntityRegistry()
     QJsonObject msg;
     msg.insert(QStringLiteral("type"), QStringLiteral("config/entity_registry/list"));
     m_entityRegistryId = m_socket->sendCommand(msg);
+}
+
+void LovelaceCoordinator::requestDeviceRegistry()
+{
+    if (!m_socket || !m_socket->authenticated())
+        return;
+    QJsonObject msg;
+    msg.insert(QStringLiteral("type"), QStringLiteral("config/device_registry/list"));
+    m_deviceRegistryId = m_socket->sendCommand(msg);
 }
 
 void LovelaceCoordinator::requestEntityIcons()
@@ -1732,6 +1757,12 @@ void LovelaceCoordinator::onResultReceived(int id, bool success, const QVariant 
             applyEntityRegistry(result);
         return;
     }
+    if (id == m_deviceRegistryId) {
+        m_deviceRegistryId = 0;
+        if (success)
+            applyDeviceRegistry(result);
+        return;
+    }
     if (id == m_entityComponentIconsId) {
         m_entityComponentIconsId = 0;
         if (success)
@@ -1779,6 +1810,10 @@ void LovelaceCoordinator::onEventReceived(int id, const QVariantMap &event)
     }
     if (id == m_subscribeRegistryId) {
         requestEntityRegistry();
+        return;
+    }
+    if (id == m_subscribeDevicesId) {
+        requestDeviceRegistry();
         return;
     }
     if (m_templateKeys.contains(id)) {
@@ -2263,6 +2298,30 @@ void LovelaceCoordinator::applyEntityRegistry(const QVariant &result)
     bumpStatesRevision();
 }
 
+void LovelaceCoordinator::applyDeviceRegistry(const QVariant &result)
+{
+    m_devices.clear();
+    const QVariantList list = variantListOf(result);
+    for (int i = 0; i < list.size(); ++i) {
+        const QVariantMap entry = list.at(i).toMap();
+        const QString id = entry.value(QStringLiteral("id")).toString();
+        if (!id.isEmpty())
+            m_devices.insert(id, entry);
+    }
+    bumpStatesRevision();
+}
+
+QString LovelaceCoordinator::deviceName(const QString &deviceId) const
+{
+    if (deviceId.isEmpty())
+        return QString();
+    const QVariantMap device = m_devices.value(deviceId);
+    const QString byUser = device.value(QStringLiteral("name_by_user")).toString();
+    if (!byUser.isEmpty())
+        return byUser;
+    return device.value(QStringLiteral("name")).toString();
+}
+
 void LovelaceCoordinator::applyIconResources(const QString &category, const QVariant &result)
 {
     const QVariantMap root = result.toMap();
@@ -2372,6 +2431,9 @@ QVariantList LovelaceCoordinator::normalizeViews(const QVariantMap &config) cons
                 QVariantMap heading;
                 heading.insert(QStringLiteral("type"), QStringLiteral("heading"));
                 heading.insert(QStringLiteral("heading"), title);
+                const QString icon = section.value(QStringLiteral("icon")).toString();
+                if (!icon.isEmpty())
+                    heading.insert(QStringLiteral("icon"), icon);
                 heading.insert(QStringLiteral("_columns"), 12);
                 heading.insert(QStringLiteral("_rows"), 1);
                 cards.prepend(heading);
@@ -2452,13 +2514,96 @@ QString LovelaceCoordinator::entityState(const QString &entityId) const
     return m_entities.value(entityId).value(QStringLiteral("state")).toString();
 }
 
-QString LovelaceCoordinator::friendlyName(const QString &entityId, const QString &fallback) const
+QString LovelaceCoordinator::entityOnlyName(const QString &entityId) const
 {
-    const QVariantMap st = m_entities.value(entityId);
-    const QString name = st.value(QStringLiteral("attributes")).toMap()
-            .value(QStringLiteral("friendly_name")).toString();
+    const QVariantMap registry = m_entityRegistry.value(entityId);
+    QString name = registry.value(QStringLiteral("name")).toString();
+    if (name.isEmpty())
+        name = registry.value(QStringLiteral("original_name")).toString();
+    if (name.isEmpty()) {
+        name = m_entities.value(entityId).value(QStringLiteral("attributes")).toMap()
+                .value(QStringLiteral("friendly_name")).toString();
+    }
     if (!name.isEmpty())
         return name;
+    return objectIdOf(entityId);
+}
+
+QString LovelaceCoordinator::deviceIdFor(const QString &entityId) const
+{
+    return m_entityRegistry.value(entityId).value(QStringLiteral("device_id")).toString();
+}
+
+QVariantMap LovelaceCoordinator::entityRecord(const QString &entityId) const
+{
+    return m_entityRegistry.value(entityId);
+}
+
+QString LovelaceCoordinator::nameFromConfig(const QString &entityId, const QVariant &nameConfig) const
+{
+    if (nameConfig.type() == QVariant::String || nameConfig.type() == QVariant::ByteArray) {
+        const QString text = nameConfig.toString();
+        if (!text.isEmpty())
+            return text;
+    }
+    if (nameConfig.type() == QVariant::Map || nameConfig.userType() == QMetaType::QVariantMap) {
+        const QVariantMap map = nameConfig.toMap();
+        const QString type = map.value(QStringLiteral("type")).toString();
+        if (type == QLatin1String("text"))
+            return map.value(QStringLiteral("text")).toString();
+        if (type == QLatin1String("entity"))
+            return entityOnlyName(entityId);
+        if (type == QLatin1String("device"))
+            return deviceName(deviceIdFor(entityId));
+        if (type == QLatin1String("area")) {
+            QString areaId = m_entityRegistry.value(entityId).value(QStringLiteral("area_id")).toString();
+            if (areaId.isEmpty())
+                areaId = m_devices.value(deviceIdFor(entityId)).value(QStringLiteral("area_id")).toString();
+            return areaName(areaId);
+        }
+        const QString text = map.value(QStringLiteral("text")).toString();
+        if (!text.isEmpty())
+            return text;
+    }
+    if (nameConfig.type() == QVariant::List) {
+        const QVariantList parts = nameConfig.toList();
+        QStringList words;
+        for (int i = 0; i < parts.size(); ++i) {
+            const QString word = nameFromConfig(entityId, parts.at(i));
+            if (!word.isEmpty())
+                words.append(word);
+        }
+        return words.join(QLatin1Char(' '));
+    }
+    return QString();
+}
+
+QString LovelaceCoordinator::configuredName(const QString &entityId, const QVariant &nameConfig) const
+{
+    const QString configured = nameFromConfig(entityId, nameConfig);
+    if (!configured.isEmpty())
+        return configured;
+    return friendlyName(entityId);
+}
+
+QString LovelaceCoordinator::friendlyName(const QString &entityId, const QString &fallback) const
+{
+    const QString entityName = entityOnlyName(entityId);
+    const bool named = !entityName.isEmpty() && entityName != objectIdOf(entityId);
+    if (!named && !fallback.isEmpty() && m_entityRegistry.value(entityId).isEmpty()
+            && m_entities.value(entityId).isEmpty())
+        return fallback;
+    // An entity assigned to an area directly drops the device prefix, matching HA.
+    const QVariantMap registry = m_entityRegistry.value(entityId);
+    const bool ownArea = !registry.value(QStringLiteral("area_id")).toString().isEmpty();
+    const QString devName = deviceName(deviceIdFor(entityId));
+    QString composed = entityName;
+    if (!ownArea && !devName.isEmpty() && !entityName.isEmpty()
+            && entityName != devName
+            && !entityName.startsWith(devName + QLatin1Char(' ')))
+        composed = devName + QLatin1Char(' ') + entityName;
+    if (!composed.isEmpty())
+        return composed;
     if (!fallback.isEmpty())
         return fallback;
     return entityId;
@@ -2796,10 +2941,20 @@ QString LovelaceCoordinator::areaName(const QString &areaId) const
 QVariantList LovelaceCoordinator::areaEntities(const QString &areaId) const
 {
     QVariantList out;
-    QHash<QString, QVariantMap>::const_iterator it = m_entities.constBegin();
-    for (; it != m_entities.constEnd(); ++it) {
-        const QVariantMap attrs = it.value().value(QStringLiteral("attributes")).toMap();
-        if (attrs.value(QStringLiteral("area_id")).toString() == areaId)
+    if (areaId.isEmpty())
+        return out;
+    QHash<QString, QVariantMap>::const_iterator it = m_entityRegistry.constBegin();
+    for (; it != m_entityRegistry.constEnd(); ++it) {
+        if (registryDisabled(it.value()) || registryHidden(it.value()))
+            continue;
+        if (!m_entities.contains(it.key()))
+            continue;
+        QString area = it.value().value(QStringLiteral("area_id")).toString();
+        if (area.isEmpty()) {
+            const QString deviceId = it.value().value(QStringLiteral("device_id")).toString();
+            area = m_devices.value(deviceId).value(QStringLiteral("area_id")).toString();
+        }
+        if (area == areaId)
             out.append(it.key());
     }
     return out;
@@ -3443,13 +3598,10 @@ QVariantMap LovelaceCoordinator::optimisticEntity(const QString &entityId,
     } else if (service == QLatin1String("unlock")) {
         setState(QStringLiteral("unlocked"));
     } else if (service == QLatin1String("open_cover") || service == QLatin1String("open_valve")) {
-        setState(QStringLiteral("open"));
-        if (attrs.contains(QStringLiteral("current_position")))
-            setAttr(QStringLiteral("current_position"), 100);
+        // Keep the real position. Snapping to open hid the opening state.
+        setState(QStringLiteral("opening"));
     } else if (service == QLatin1String("close_cover") || service == QLatin1String("close_valve")) {
-        setState(QStringLiteral("closed"));
-        if (attrs.contains(QStringLiteral("current_position")))
-            setAttr(QStringLiteral("current_position"), 0);
+        setState(QStringLiteral("closing"));
     } else if (service == QLatin1String("media_play")) {
         setState(QStringLiteral("playing"));
     } else if (service == QLatin1String("media_pause")) {
@@ -3468,9 +3620,18 @@ QVariantMap LovelaceCoordinator::optimisticEntity(const QString &entityId,
     } else if (service == QLatin1String("select_option")) {
         setState(data.value(QStringLiteral("option")).toString());
     } else if (service == QLatin1String("set_value") || service == QLatin1String("set_datetime")) {
-        const QVariant value = data.contains(QStringLiteral("value"))
-                ? data.value(QStringLiteral("value"))
-                : data.value(QStringLiteral("datetime"));
+        QVariant value;
+        if (data.contains(QStringLiteral("value")))
+            value = data.value(QStringLiteral("value"));
+        else if (data.contains(QStringLiteral("datetime")))
+            value = data.value(QStringLiteral("datetime"));
+        else if (data.contains(QStringLiteral("date")) && data.contains(QStringLiteral("time")))
+            value = data.value(QStringLiteral("date")).toString() + QLatin1Char(' ')
+                    + data.value(QStringLiteral("time")).toString();
+        else if (data.contains(QStringLiteral("time")))
+            value = data.value(QStringLiteral("time"));
+        else if (data.contains(QStringLiteral("date")))
+            value = data.value(QStringLiteral("date"));
         if (value.isValid())
             setState(value.toString());
     }

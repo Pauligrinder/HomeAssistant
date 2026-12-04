@@ -35,50 +35,9 @@ Page {
                                         && Math.abs(page.longitude) <= 180
                                         && !(page.latitude === 0 && page.longitude === 0)
     readonly property var lightGroupMembers: page.lightMemberIds(page.entityId)
-    readonly property var relatedIds: {
-        if (!dashboard || page.rev < 0 || !page.entityId.length)
-            return []
-        var related = dashboard.relatedEntities(page.entityId) || []
-        var members = page.lightGroupMembers
-        if (!members.length)
-            return related
-        var skip = {}
-        for (var i = 0; i < members.length; ++i)
-            skip[String(members[i])] = true
-        var out = []
-        for (var j = 0; j < related.length; ++j) {
-            var id = String(related[j] || "")
-            if (id.length && !skip[id])
-                out.push(id)
-        }
-        return out
-    }
-    readonly property var relatedControls: {
-        var ids = page.relatedIds
-        return page.relatedBucket("controls", ids)
-    }
-    readonly property var relatedSensors: {
-        var ids = page.relatedIds
-        return page.relatedBucket("sensors", ids)
-    }
-    readonly property var relatedOther: {
-        var ids = page.relatedIds
-        return page.relatedBucket("other", ids)
-    }
-    readonly property bool numericHistory: page.isNumericHistoryEntity()
-    readonly property bool showHistoryTimeline: page.entityId.length > 0
-                                                && page.domain !== "camera"
-                                                && !page.numericHistory
-    readonly property var lightColorSwatches: [
-        { "r": 255, "g": 0, "b": 0 },
-        { "r": 255, "g": 128, "b": 0 },
-        { "r": 255, "g": 220, "b": 0 },
-        { "r": 0, "g": 200, "b": 0 },
-        { "r": 0, "g": 200, "b": 220 },
-        { "r": 0, "g": 80, "b": 255 },
-        { "r": 140, "g": 0, "b": 255 },
-        { "r": 255, "g": 0, "b": 160 }
-    ]
+    readonly property var compactMembers: page.compactMemberIds(page.entityId)
+    readonly property string deviceId: (dashboard && page.rev >= 0 && page.entityId.length)
+                                       ? String(dashboard.deviceIdFor(page.entityId) || "") : ""
     property int clockTick: 0
     property string pictureUrl: ""
     property string picturePath: ""
@@ -130,9 +89,36 @@ Page {
         contentHeight: column.height + Theme.paddingLarge
 
         PullDownMenu {
-            visible: page.domain === "camera"
+            MenuItem {
+                text: i18n.translation("history")
+                visible: page.entityId.length > 0
+                onClicked: {
+                    pageStack.push(Qt.resolvedUrl("HistoryTimelinePage.qml"), {
+                                       hassClient: page.hassClient,
+                                       mdiIcons: page.mdiIcons,
+                                       entityId: page.entityId
+                                   })
+                }
+            }
+            MenuItem {
+                text: i18n.translation("details")
+                visible: page.entityId.length > 0
+                onClicked: {
+                    pageStack.push(Qt.resolvedUrl("EntityDetailsPage.qml"), {
+                                       hassClient: page.hassClient,
+                                       mdiIcons: page.mdiIcons,
+                                       entityId: page.entityId
+                                   })
+                }
+            }
+            MenuItem {
+                text: i18n.translation("device")
+                visible: page.deviceId.length > 0
+                onClicked: page.openDevice()
+            }
             MenuItem {
                 text: i18n.translation("restart_stream")
+                visible: page.domain === "camera"
                 onClicked: {
                     if (dashboard && dashboard.cameraStream)
                         dashboard.cameraStream.restart()
@@ -208,23 +194,16 @@ Page {
                 text: (dashboard && page.rev >= 0) ? dashboard.formatState(page.entityId) : ""
             }
 
-            HistoryGraph {
-                width: parent.width
-                dashboard: page.dashboard
-                entityId: page.entityId
-            }
-
-            Button {
-                anchors.horizontalCenter: parent.horizontalCenter
-                visible: page.showHistoryTimeline
-                text: i18n.translation("history")
-                onClicked: {
-                    pageStack.push(Qt.resolvedUrl("HistoryTimelinePage.qml"), {
-                                       hassClient: page.hassClient,
-                                       mdiIcons: page.mdiIcons,
-                                       entityId: page.entityId
-                                   })
-                }
+            Label {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.margins: Theme.horizontalPageMargin
+                horizontalAlignment: Text.AlignHCenter
+                font.pixelSize: Theme.fontSizeExtraSmall
+                color: Theme.secondaryColor
+                wrapMode: Text.Wrap
+                visible: text.length > 0
+                text: page.relativeChanged()
             }
 
             Button {
@@ -239,18 +218,6 @@ Page {
                                        entityId: page.entityId
                                    })
                 }
-            }
-
-            DetailItem {
-                label: i18n.translation("last_changed")
-                value: page.formatEntityTime("last_changed")
-                visible: value.length > 0
-            }
-
-            DetailItem {
-                label: i18n.translation("last_updated")
-                value: page.formatEntityTime("last_updated")
-                visible: value.length > 0
             }
 
             Loader {
@@ -378,28 +345,42 @@ Page {
             }
 
             Slider {
+                id: coverSlider
                 width: parent.width
                 visible: page.domain === "cover" && dashboard && page.rev >= 0
                          && dashboard.attribute(page.entityId, "current_position") !== undefined
                 minimumValue: 0
                 maximumValue: 100
-                value: (dashboard && page.rev >= 0)
-                       ? Number(dashboard.attribute(page.entityId, "current_position")) : 0
+                valueText: Math.round(value) + "%"
                 label: i18n.translation("position")
+                Binding {
+                    target: coverSlider
+                    property: "value"
+                    when: !coverSlider.down
+                    value: (dashboard && page.rev >= 0)
+                           ? Number(dashboard.attribute(page.entityId, "current_position")) : 0
+                }
                 onReleased: dashboard.callService("cover", "set_cover_position",
                                                   { "position": Math.round(value) }, page.entityId)
             }
 
             Slider {
+                id: numberSlider
                 width: parent.width
                 visible: (page.domain === "number" || page.domain === "input_number")
                          && dashboard && page.rev >= 0
                 minimumValue: page.numberBound("min", 0)
                 maximumValue: page.numberBound("max", 100)
                 stepSize: page.numberBound("step", 1)
-                value: (dashboard && page.rev >= 0)
-                       ? Number(dashboard.entityState(page.entityId)) : 0
+                valueText: page.numberLabel(value)
                 label: i18n.translation("value")
+                Binding {
+                    target: numberSlider
+                    property: "value"
+                    when: !numberSlider.down
+                    value: (dashboard && page.rev >= 0)
+                           ? Number(dashboard.entityState(page.entityId)) : 0
+                }
                 onReleased: dashboard.callService(page.domain, "set_value",
                                                   { "value": value }, page.entityId)
             }
@@ -439,47 +420,23 @@ Page {
                 onClicked: dashboard.callService(page.domain, "press", {}, page.entityId)
             }
 
-            SectionHeader {
-                text: i18n.translation("controls")
-                visible: page.relatedControls.length > 0
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: page.domain === "input_datetime" && page.datetimeHasDate()
+                text: page.datetimeDateLabel()
+                onClicked: page.openDateHelper()
+            }
+
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: page.domain === "input_datetime" && page.datetimeHasTime()
+                text: page.datetimeTimeLabel()
+                onClicked: page.openTimeHelper()
             }
 
             Repeater {
-                model: page.relatedControls
-                delegate: relatedRow
-            }
-
-            SectionHeader {
-                text: i18n.translation("sensors")
-                visible: page.relatedSensors.length > 0
-            }
-
-            Repeater {
-                model: page.relatedSensors
-                delegate: relatedRow
-            }
-
-            SectionHeader {
-                text: i18n.translation("related")
-                visible: page.relatedOther.length > 0
-            }
-
-            Repeater {
-                model: page.relatedOther
-                delegate: relatedRow
-            }
-
-            SectionHeader {
-                text: i18n.translation("attributes")
-                visible: true
-            }
-
-            Repeater {
-                model: page.attributeList()
-                DetailItem {
-                    label: modelData.key
-                    value: modelData.value
-                }
+                model: page.compactMembers
+                delegate: memberRow
             }
         }
     }
@@ -510,7 +467,23 @@ Page {
             readonly property bool supportsColor: page.lightHasColor(controls.targetId)
             readonly property int minKelvin: page.lightColorTempMinK(controls.targetId)
             readonly property int maxKelvin: page.lightColorTempMaxK(controls.targetId)
-            readonly property var colorChoices: page.lightColorChoicesFor(controls.targetId)
+            readonly property var favoriteColors: page.lightFavoriteColors(controls.targetId)
+            property bool colorPaneTouched: false
+            property string colorPane: ""
+            readonly property string activeColorPane: {
+                if (controls.colorPaneTouched)
+                    return controls.colorPane
+                if (controls.supportsColorTemp && !controls.supportsColor)
+                    return "white"
+                if (controls.supportsColor && !controls.supportsColorTemp)
+                    return "color"
+                if (!controls.supportsColorTemp && !controls.supportsColor)
+                    return ""
+                var mode = (dashboard && controls.rev >= 0 && controls.targetId.length)
+                        ? String(dashboard.attribute(controls.targetId, "color_mode") || "") : ""
+                return mode === "color_temp" ? "white" : "color"
+            }
+            onTargetIdChanged: controls.colorPaneTouched = false
 
             BackgroundItem {
                 id: memberHeader
@@ -559,12 +532,25 @@ Page {
                     Label {
                         y: (parent.height - height) / 2
                         width: Math.max(0, parent.width - Theme.iconSizeSmall - Theme.paddingSmall
+                                        - memberState.width - Theme.paddingSmall
                                         - memberToggle.width - Theme.paddingSmall)
                         text: (dashboard && controls.rev >= 0 && controls.targetId.length)
                               ? dashboard.friendlyName(controls.targetId) : controls.targetId
                         truncationMode: TruncationMode.Fade
                         font.pixelSize: Theme.fontSizeSmall
                         color: Theme.primaryColor
+                    }
+
+                    Label {
+                        id: memberState
+                        y: (parent.height - height) / 2
+                        width: Math.min(implicitWidth, parent.width * 0.35)
+                        horizontalAlignment: Text.AlignRight
+                        color: Theme.secondaryColor
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                        truncationMode: TruncationMode.Fade
+                        text: (dashboard && controls.rev >= 0 && controls.targetId.length)
+                              ? dashboard.formatState(controls.targetId) : ""
                     }
 
                     Switch {
@@ -581,16 +567,23 @@ Page {
             }
 
             Slider {
+                id: brightness
                 width: parent.width
-                visible: controls.supportsBrightness && controls.on
+                visible: !controls.showMemberHeader && controls.supportsBrightness && controls.on
                 minimumValue: 0
                 maximumValue: 100
-                value: {
-                    var b = (dashboard && controls.rev >= 0 && controls.targetId.length)
-                            ? Number(dashboard.attribute(controls.targetId, "brightness")) : 0
-                    return b ? Math.round(b * 100 / 255) : 0
-                }
+                valueText: Math.round(value) + "%"
                 label: i18n.translation("brightness")
+                Binding {
+                    target: brightness
+                    property: "value"
+                    when: !brightness.down
+                    value: {
+                        var b = (dashboard && controls.rev >= 0 && controls.targetId.length)
+                                ? Number(dashboard.attribute(controls.targetId, "brightness")) : 0
+                        return b ? Math.round(b * 100 / 255) : 0
+                    }
+                }
                 onReleased: {
                     if (dashboard && controls.targetId.length)
                         dashboard.callService("light", "turn_on",
@@ -599,10 +592,43 @@ Page {
                 }
             }
 
+            Row {
+                width: parent.width
+                spacing: Theme.paddingMedium
+                visible: !controls.showMemberHeader && controls.on
+                         && (controls.supportsColorTemp || controls.supportsColor)
+
+                Button {
+                    width: controls.supportsColor
+                           ? (parent.width - Theme.paddingMedium) / 2 : parent.width
+                    visible: controls.supportsColorTemp
+                    text: i18n.translation("white")
+                    color: controls.activeColorPane === "white" ? Theme.highlightColor
+                                                                : Theme.primaryColor
+                    onClicked: {
+                        controls.colorPaneTouched = true
+                        controls.colorPane = "white"
+                    }
+                }
+                Button {
+                    width: controls.supportsColorTemp
+                           ? (parent.width - Theme.paddingMedium) / 2 : parent.width
+                    visible: controls.supportsColor
+                    text: i18n.translation("color")
+                    color: controls.activeColorPane === "color" ? Theme.highlightColor
+                                                                : Theme.primaryColor
+                    onClicked: {
+                        controls.colorPaneTouched = true
+                        controls.colorPane = "color"
+                    }
+                }
+            }
+
             Slider {
                 id: temperature
                 width: parent.width
-                visible: controls.supportsColorTemp && controls.on
+                visible: !controls.showMemberHeader && controls.supportsColorTemp && controls.on
+                         && controls.activeColorPane === "white"
                 minimumValue: controls.minKelvin
                 maximumValue: controls.maxKelvin
                 stepSize: 50
@@ -629,60 +655,81 @@ Page {
                 }
             }
 
+            Slider {
+                id: hueSlider
+                width: parent.width
+                visible: !controls.showMemberHeader && controls.supportsColor && controls.on
+                         && controls.activeColorPane === "color"
+                minimumValue: 0
+                maximumValue: 360
+                stepSize: 1
+                valueText: Math.round(value)
+                label: i18n.translation("hue")
+                Binding {
+                    target: hueSlider
+                    property: "value"
+                    when: !hueSlider.down
+                    value: page.lightCurrentHue(controls.targetId)
+                }
+                onReleased: page.applyLightHs(controls.targetId, value, satSlider.value)
+            }
+
+            Slider {
+                id: satSlider
+                width: parent.width
+                visible: !controls.showMemberHeader && controls.supportsColor && controls.on
+                         && controls.activeColorPane === "color"
+                minimumValue: 0
+                maximumValue: 100
+                stepSize: 1
+                valueText: Math.round(value) + "%"
+                label: i18n.translation("saturation")
+                Binding {
+                    target: satSlider
+                    property: "value"
+                    when: !satSlider.down
+                    value: page.lightCurrentSaturation(controls.targetId)
+                }
+                onReleased: page.applyLightHs(controls.targetId, hueSlider.value, value)
+            }
+
             Column {
                 width: parent.width
                 spacing: Theme.paddingSmall
-                visible: controls.supportsColor && controls.on
+                visible: !controls.showMemberHeader && controls.on
+                         && controls.favoriteColors.length > 0
 
-                Label {
-                    x: Theme.horizontalPageMargin
-                    width: parent.width - 2 * Theme.horizontalPageMargin
-                    color: Theme.secondaryColor
-                    font.pixelSize: Theme.fontSizeExtraSmall
-                    text: i18n.translation("color")
-                }
+                Repeater {
+                    model: Math.ceil(controls.favoriteColors.length / 4)
+                    Row {
+                        id: favRow
+                        property int rowIndex: index
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * Theme.horizontalPageMargin
+                        spacing: Theme.paddingSmall
 
-                Row {
-                    x: Theme.horizontalPageMargin
-                    width: parent.width - 2 * Theme.horizontalPageMargin
-                    spacing: Theme.paddingSmall
+                        Repeater {
+                            model: 4
+                            Rectangle {
+                                readonly property int favIndex: favRow.rowIndex * 4 + index
+                                readonly property var fav: favIndex < controls.favoriteColors.length
+                                                          ? controls.favoriteColors[favIndex] : null
+                                visible: !!fav
+                                width: {
+                                    var gap = Theme.paddingSmall
+                                    return Math.max(Theme.iconSizeSmall,
+                                                    Math.floor((parent.width - 3 * gap) / 4))
+                                }
+                                height: width
+                                radius: Theme.paddingSmall
+                                color: fav ? fav.swatch : "transparent"
+                                border.width: fav && fav.light ? 1 : 0
+                                border.color: "#80FFFFFF"
 
-                    Repeater {
-                        model: controls.colorChoices
-                        delegate: Rectangle {
-                            readonly property int swatchCount: controls.colorChoices.length
-                            width: {
-                                var n = swatchCount
-                                var gap = Theme.paddingSmall
-                                if (n <= 0)
-                                    return Theme.iconSizeSmall
-                                return Math.max(Theme.iconSizeSmall,
-                                                Math.floor((parent.width - (n - 1) * gap) / n))
-                            }
-                            height: width
-                            radius: Theme.paddingSmall
-                            color: Qt.rgba(modelData.r / 255,
-                                           modelData.g / 255,
-                                           modelData.b / 255, 1)
-                            property bool selected: page.lightColorSwatchSelected(controls.targetId,
-                                                                                  modelData)
-                            property bool isWhite: modelData.r === 255
-                                                   && modelData.g === 255
-                                                   && modelData.b === 255
-                            border.width: selected ? 3 : (isWhite ? 1 : 0)
-                            border.color: selected
-                                          ? (isWhite ? "#222222" : "#FFFFFF")
-                                          : "#80FFFFFF"
-
-                            MouseArea {
-                                anchors.fill: parent
-                                onClicked: {
-                                    if (dashboard && controls.targetId.length)
-                                        dashboard.callService("light", "turn_on",
-                                                              { "rgb_color": [modelData.r,
-                                                                              modelData.g,
-                                                                              modelData.b] },
-                                                              controls.targetId)
+                                MouseArea {
+                                    anchors.fill: parent
+                                    enabled: !!fav
+                                    onClicked: page.applyLightFavorite(controls.targetId, fav)
                                 }
                             }
                         }
@@ -693,32 +740,27 @@ Page {
     }
 
     Component {
-        id: relatedRow
+        id: memberRow
         BackgroundItem {
             id: row
             width: column.width
             height: Theme.itemSizeSmall
-            property string relatedId: String(modelData || "")
-            readonly property bool isScript: row.relatedId.indexOf("script.") === 0
-            readonly property string relatedDomain: dashboard
-                                                     ? dashboard.domainOf(row.relatedId) : ""
-            readonly property bool isButton: row.relatedDomain === "button"
-                                             || row.relatedDomain === "input_button"
-            readonly property bool toggleable: dashboard && page.rev >= 0 && row.relatedId.length
-                                               ? dashboard.isToggleable(row.relatedId)
-                                                 && !row.isButton : false
-            readonly property bool showRun: row.isScript || row.isButton
-            readonly property bool showToggle: row.toggleable && !row.isScript
-            readonly property bool showState: row.relatedId.length > 0 && !row.toggleable
-                                               && !row.isScript && !row.isButton
+            property string memberId: String(modelData || "")
+            readonly property string memberDomain: (dashboard && row.memberId.length)
+                                                  ? dashboard.domainOf(row.memberId) : ""
+            readonly property bool coverMember: row.memberDomain === "cover"
+                                                || row.memberDomain === "valve"
+            readonly property bool toggleMember: !row.coverMember && dashboard && page.rev >= 0
+                                                 && row.memberId.length
+                                                 && dashboard.isToggleable(row.memberId)
 
             onClicked: {
-                if (!row.relatedId.length)
+                if (!row.memberId.length)
                     return
                 pageStack.push(Qt.resolvedUrl("MoreInfoPage.qml"), {
                                    hassClient: page.hassClient,
                                    mdiIcons: page.mdiIcons,
-                                   entityId: row.relatedId
+                                   entityId: row.memberId
                                })
             }
 
@@ -728,107 +770,94 @@ Page {
                 anchors.rightMargin: Theme.horizontalPageMargin
                 spacing: Theme.paddingSmall
 
-                Item {
-                    id: relatedIconBox
-                    y: (parent.height - height) / 2
-                    width: Theme.iconSizeSmall
-                    height: Theme.iconSizeSmall
-
-                    MdiIcon {
-                        id: relatedIcon
-                        anchors.fill: parent
-                        mdiIcons: page.mdiIcons
-                        name: (dashboard && page.rev >= 0 && row.relatedId.length)
-                              ? dashboard.entityIcon(row.relatedId) : ""
-                        iconColor: (dashboard && page.rev >= 0 && row.relatedId.length
-                                    && dashboard.isOn(row.relatedId))
-                                   ? Theme.highlightColor : Theme.primaryColor
-                        width: Theme.iconSizeSmall
-                        opacity: (dashboard && page.rev >= 0 && row.relatedId.length
-                                  && dashboard.isPending(row.relatedId)) ? 0.55 : 1.0
-                    }
-
-                    PendingIndicator {
-                        anchors.centerIn: parent
-                        dashboard: page.dashboard
-                        entityId: row.relatedId
-                    }
-                }
-
                 Label {
                     y: (parent.height - height) / 2
-                    width: Math.max(0, parent.width - relatedIconBox.width - Theme.paddingSmall
-                                    - (relatedState.visible
-                                       ? relatedState.width + Theme.paddingSmall : 0)
-                                    - (relatedRun.visible
-                                       ? relatedRun.width + Theme.paddingSmall : 0)
-                                    - (relatedToggle.visible
-                                       ? relatedToggle.width + Theme.paddingSmall : 0))
-                    text: (dashboard && page.rev >= 0 && row.relatedId.length)
-                          ? dashboard.friendlyName(row.relatedId) : row.relatedId
+                    width: Math.max(0, parent.width - memberStateLabel.width - Theme.paddingSmall
+                                    - (memberToggle.visible ? memberToggle.width + Theme.paddingSmall : 0)
+                                    - (coverButtons.visible ? coverButtons.width + Theme.paddingSmall : 0))
+                    text: (dashboard && page.rev >= 0 && row.memberId.length)
+                          ? dashboard.friendlyName(row.memberId) : row.memberId
                     truncationMode: TruncationMode.Fade
                     font.pixelSize: Theme.fontSizeSmall
                     color: Theme.primaryColor
                 }
 
                 Label {
-                    id: relatedState
+                    id: memberStateLabel
                     y: (parent.height - height) / 2
-                    visible: row.showState
-                    width: Math.min(implicitWidth, row.width * 0.45)
+                    width: Math.min(implicitWidth, row.width * 0.35)
                     horizontalAlignment: Text.AlignRight
-                    text: (dashboard && page.rev >= 0 && row.relatedId.length)
-                          ? dashboard.formatState(row.relatedId) : ""
+                    text: (dashboard && page.rev >= 0 && row.memberId.length)
+                          ? dashboard.formatState(row.memberId) : ""
                     font.pixelSize: Theme.fontSizeExtraSmall
                     color: Theme.secondaryColor
                     truncationMode: TruncationMode.Fade
                 }
 
-                Button {
-                    id: relatedRun
+                Row {
+                    id: coverButtons
                     y: (parent.height - height) / 2
-                    visible: row.showRun
-                    preferredWidth: Theme.buttonWidthExtraSmall
-                    height: Theme.itemSizeExtraSmall
-                    text: row.isButton ? i18n.translation("press") : i18n.translation("run")
-                    onClicked: {
-                        if (row.isButton)
-                            dashboard.callService(row.relatedDomain, "press", {}, row.relatedId)
-                        else
-                            dashboard.toggle(row.relatedId)
+                    visible: row.coverMember
+                    spacing: Theme.paddingSmall
+
+                    IconButton {
+                        width: Theme.iconSizeMedium
+                        height: Theme.iconSizeMedium
+                        icon.source: "image://theme/icon-m-up"
+                        onClicked: {
+                            if (dashboard && row.memberId.length)
+                                dashboard.callService(row.memberDomain, "open_" + row.memberDomain,
+                                                      {}, row.memberId)
+                        }
+                    }
+                    IconButton {
+                        width: Theme.iconSizeMedium
+                        height: Theme.iconSizeMedium
+                        icon.source: "image://theme/icon-m-down"
+                        onClicked: {
+                            if (dashboard && row.memberId.length)
+                                dashboard.callService(row.memberDomain, "close_" + row.memberDomain,
+                                                      {}, row.memberId)
+                        }
                     }
                 }
 
                 Switch {
-                    id: relatedToggle
+                    id: memberToggle
                     y: (parent.height - height) / 2
-                    visible: row.showToggle
+                    visible: row.toggleMember
                     automaticCheck: false
-                    checked: (row.showToggle && page.rev >= 0)
-                             ? dashboard.isOn(row.relatedId) : false
-                    onClicked: dashboard.toggle(row.relatedId)
+                    checked: row.toggleMember ? dashboard.isOn(row.memberId) : false
+                    onClicked: {
+                        if (dashboard && row.memberId.length)
+                            dashboard.toggle(row.memberId)
+                    }
                 }
             }
         }
     }
 
-    function relatedBucket(kind, all) {
+    function compactMemberIds(groupId) {
+        if (!dashboard || page.rev < 0 || !groupId)
+            return []
+        var domain = dashboard.domainOf(groupId)
+        if (domain === "light")
+            return []
+        if (domain !== "group" && domain !== "cover" && domain !== "switch"
+                && domain !== "fan" && domain !== "media_player")
+            return []
+        var ids = page.normalizeEntityIdList(dashboard.attribute(groupId, "entity_id"))
         var out = []
-        if (!all || !dashboard || page.rev < 0)
-            return out
-        for (var i = 0; i < all.length; ++i) {
-            var id = String(all[i])
-            var domain = dashboard.domainOf(id)
-            var control = dashboard.isToggleable(id)
-                          || domain === "number" || domain === "input_number"
-                          || domain === "select" || domain === "input_select"
-            var sensor = domain === "sensor" || domain === "binary_sensor"
-            if (kind === "controls" && control)
-                out.push(id)
-            else if (kind === "sensors" && sensor)
-                out.push(id)
-            else if (kind === "other" && !control && !sensor)
-                out.push(id)
+        var seen = {}
+        for (var i = 0; i < ids.length; ++i) {
+            var id = String(ids[i] || "")
+            if (!id || id === groupId || seen[id])
+                continue
+            var st = dashboard.entity(id)
+            if (!st || !st.state)
+                continue
+            seen[id] = true
+            out.push(id)
         }
         return out
     }
@@ -921,16 +950,6 @@ Page {
         return (features & 16) !== 0
     }
 
-    function lightColorChoicesFor(id) {
-        var list = []
-        var src = page.lightColorSwatches
-        for (var i = 0; i < src.length; ++i)
-            list.push(src[i])
-        if (!page.lightHasColorTemp(id))
-            list.push({ "r": 255, "g": 255, "b": 255 })
-        return list
-    }
-
     function lightMiredsToKelvin(mireds) {
         var m = Number(mireds)
         if (!isFinite(m) || m <= 0)
@@ -1015,20 +1034,6 @@ Page {
             g: Math.round(g * 255),
             b: Math.round(b * 255)
         }
-    }
-
-    function lightColorSwatchSelected(id, swatch) {
-        if (!swatch || !dashboard || page.rev < 0 || !id)
-            return false
-        var mode = String(dashboard.attribute(id, "color_mode") || "")
-        if (mode === "color_temp")
-            return false
-        var rgb = page.lightCurrentRgb(id)
-        if (!rgb)
-            return false
-        return Math.abs(rgb.r - swatch.r) < 40
-                && Math.abs(rgb.g - swatch.g) < 40
-                && Math.abs(rgb.b - swatch.b) < 40
     }
 
     function normalizeEntityIdList(raw) {
@@ -1173,17 +1178,298 @@ Page {
         return out
     }
 
-    function isNumericHistoryEntity() {
+    function numberLabel(value) {
+        var step = page.numberBound("step", 1)
+        if (step < 1)
+            return Number(value).toFixed(1)
+        return String(Math.round(Number(value)))
+    }
+
+    function relativeChanged() {
+        var tick = page.clockTick
         if (!dashboard || page.rev < 0 || !page.entityId.length)
+            return ""
+        var st = dashboard.entity(page.entityId)
+        if (!st)
+            return ""
+        var d = page.parseEntityStamp(st.last_changed) || page.parseEntityStamp(st.last_updated)
+        if (!d)
+            return ""
+        return Format.formatDate(d, Formatter.DurationElapsed) || ""
+    }
+
+    function datetimeFlag(key) {
+        if (!dashboard || page.rev < 0)
             return false
-        var unit = dashboard.attribute(page.entityId, "unit_of_measurement")
-        if (unit !== undefined && unit !== null && String(unit).length)
-            return true
-        var state = dashboard.entityState(page.entityId)
-        if (!state || state === "unavailable" || state === "unknown")
-            return false
-        var n = Number(state)
-        return !isNaN(n)
+        var value = dashboard.attribute(page.entityId, key)
+        return value === true || value === "true" || value === 1
+    }
+
+    function datetimeHasDate() {
+        return page.datetimeFlag("has_date")
+    }
+
+    function datetimeHasTime() {
+        return page.datetimeFlag("has_time")
+    }
+
+    function datetimeSplit() {
+        var state = (dashboard && page.rev >= 0)
+                ? String(dashboard.entityState(page.entityId) || "") : ""
+        var both = state.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/)
+        if (both)
+            return { date: both[1], time: both[2] }
+        if (/^\d{4}-\d{2}-\d{2}/.test(state))
+            return { date: state.substring(0, 10), time: "" }
+        if (/^\d{2}:\d{2}/.test(state))
+            return { date: "", time: state.substring(0, 5) }
+        return { date: "", time: "" }
+    }
+
+    function datetimeDateLabel() {
+        var parts = page.datetimeSplit()
+        return parts.date.length ? parts.date : i18n.translation("date")
+    }
+
+    function datetimeTimeLabel() {
+        var parts = page.datetimeSplit()
+        return parts.time.length ? parts.time : i18n.translation("time")
+    }
+
+    function applyDatetime(dateStr, timeStr) {
+        if (!dashboard)
+            return
+        var data = {}
+        if (page.datetimeHasDate() && dateStr && dateStr.length)
+            data.date = dateStr
+        if (page.datetimeHasTime() && timeStr && timeStr.length)
+            data.time = timeStr
+        dashboard.callService("input_datetime", "set_datetime", data, page.entityId)
+    }
+
+    function openDateHelper() {
+        var parts = page.datetimeSplit()
+        var base = parts.date.length ? new Date(parts.date + "T12:00:00") : new Date()
+        var dialog = pageStack.push("Sailfish.Silica.DatePickerDialog", { date: base })
+        dialog.accepted.connect(function() {
+            var picked = dialog.date
+            if (!picked || isNaN(picked.getTime()))
+                return
+            var month = ("0" + (picked.getMonth() + 1)).slice(-2)
+            var day = ("0" + picked.getDate()).slice(-2)
+            var time = page.datetimeSplit().time
+            page.applyDatetime(picked.getFullYear() + "-" + month + "-" + day,
+                               time.length ? time + ":00" : "")
+        })
+    }
+
+    function openTimeHelper() {
+        var parts = page.datetimeSplit()
+        var hour = 0
+        var minute = 0
+        if (parts.time.length >= 4) {
+            hour = Number(parts.time.substring(0, 2))
+            minute = Number(parts.time.substring(3, 5))
+        }
+        var dialog = pageStack.push("Sailfish.Silica.TimePickerDialog", {
+                                        hour: hour,
+                                        minute: minute,
+                                        hourMode: DateTime.TwentyFourHours
+                                    })
+        dialog.accepted.connect(function() {
+            var hh = ("0" + dialog.hour).slice(-2)
+            var mm = ("0" + dialog.minute).slice(-2)
+            page.applyDatetime(page.datetimeSplit().date, hh + ":" + mm + ":00")
+        })
+    }
+
+    function openDevice() {
+        if (!page.deviceId.length)
+            return
+        pageStack.push(Qt.resolvedUrl("HassWebViewPage.qml"), {
+                           hassClient: page.hassClient,
+                           startPath: "/config/devices/device/" + page.deviceId
+                       })
+    }
+
+    function lightCurrentHue(id) {
+        var hs = page.lightCurrentHs(id)
+        return hs.h
+    }
+
+    function lightCurrentSaturation(id) {
+        var hs = page.lightCurrentHs(id)
+        return hs.s
+    }
+
+    function lightCurrentHs(id) {
+        if (!dashboard || page.rev < 0 || !id)
+            return { h: 0, s: 0 }
+        var hs = dashboard.attribute(id, "hs_color")
+        if (hs && hs.length >= 2 && isFinite(Number(hs[0])) && isFinite(Number(hs[1])))
+            return { h: Number(hs[0]), s: Number(hs[1]) }
+        return { h: 0, s: 0 }
+    }
+
+    function applyLightHs(id, hue, sat) {
+        if (!dashboard || !id)
+            return
+        dashboard.callService("light", "turn_on", {
+                                  "hs_color": [Math.round(hue), Math.max(0, Math.min(100, Math.round(sat)))]
+                              }, id)
+    }
+
+    function applyLightFavorite(id, fav) {
+        if (!dashboard || !id || !fav || !fav.payload)
+            return
+        dashboard.callService("light", "turn_on", fav.payload, id)
+    }
+
+    function lightFavoriteColors(id) {
+        var stored = page.lightStoredFavorites(id)
+        if (stored.length)
+            return stored
+        return page.lightDefaultFavorites(id)
+    }
+
+    function lightStoredFavorites(id) {
+        if (!dashboard || !id)
+            return []
+        var record = dashboard.entityRecord(id)
+        var options = record && record.options ? record.options : null
+        var light = options && options.light ? options.light : null
+        var raw = light ? light.favorite_colors : null
+        if (!raw || !raw.length)
+            return []
+        var out = []
+        for (var i = 0; i < raw.length; ++i) {
+            var item = page.normalizeFavorite(raw[i])
+            if (item)
+                out.push(item)
+        }
+        return out
+    }
+
+    function lightDefaultFavorites(id) {
+        var out = []
+        var temp = page.lightHasColorTemp(id)
+        var color = page.lightHasColor(id)
+        var i
+        if (temp) {
+            var range = page.lightColorTempRangeK(id)
+            for (i = 0; i < 4; ++i) {
+                var kelvin = Math.round(range.min + (range.max - range.min) * i / 3)
+                var warm = page.normalizeFavorite({ "color_temp_kelvin": kelvin })
+                if (warm)
+                    out.push(warm)
+            }
+        } else if (color) {
+            var temps = [2000, 3500, 5000, 6500]
+            for (i = 0; i < temps.length; ++i) {
+                var rgb = page.kelvinToRgb(temps[i])
+                var white = page.normalizeFavorite({ "rgb_color": [rgb.r, rgb.g, rgb.b] })
+                if (white)
+                    out.push(white)
+            }
+        }
+        if (color) {
+            var colors = [
+                [127, 172, 255],
+                [215, 150, 255],
+                [255, 158, 243],
+                [255, 110, 84]
+            ]
+            for (i = 0; i < colors.length; ++i) {
+                var chip = page.normalizeFavorite({ "rgb_color": colors[i] })
+                if (chip)
+                    out.push(chip)
+            }
+        }
+        return out
+    }
+
+    function normalizeFavorite(raw) {
+        if (raw === undefined || raw === null)
+            return null
+        var payload = {}
+        var rgb = null
+        if (typeof raw === "number" || typeof raw === "string") {
+            var kelvin = Number(raw)
+            if (!isFinite(kelvin) || kelvin <= 0)
+                return null
+            payload.color_temp_kelvin = Math.round(kelvin)
+            rgb = page.kelvinToRgb(kelvin)
+        } else if (raw.color_temp_kelvin !== undefined && raw.color_temp_kelvin !== null) {
+            payload.color_temp_kelvin = Math.round(Number(raw.color_temp_kelvin))
+            rgb = page.kelvinToRgb(payload.color_temp_kelvin)
+        } else if (raw.hs_color && raw.hs_color.length >= 2) {
+            payload.hs_color = [Number(raw.hs_color[0]), Number(raw.hs_color[1])]
+            rgb = page.hsToRgb(payload.hs_color[0], payload.hs_color[1])
+        } else if (raw.rgb_color && raw.rgb_color.length >= 3) {
+            payload.rgb_color = [Number(raw.rgb_color[0]), Number(raw.rgb_color[1]),
+                                 Number(raw.rgb_color[2])]
+            rgb = { r: payload.rgb_color[0], g: payload.rgb_color[1], b: payload.rgb_color[2] }
+        } else if (raw.rgbw_color && raw.rgbw_color.length >= 3) {
+            payload.rgbw_color = raw.rgbw_color
+            rgb = { r: Number(raw.rgbw_color[0]), g: Number(raw.rgbw_color[1]),
+                    b: Number(raw.rgbw_color[2]) }
+        } else if (raw.rgbww_color && raw.rgbww_color.length >= 3) {
+            payload.rgbww_color = raw.rgbww_color
+            rgb = { r: Number(raw.rgbww_color[0]), g: Number(raw.rgbww_color[1]),
+                    b: Number(raw.rgbww_color[2]) }
+        } else {
+            return null
+        }
+        if (!rgb)
+            return null
+        return {
+            payload: payload,
+            swatch: page.rgbCss(rgb),
+            light: rgb.r > 230 && rgb.g > 230 && rgb.b > 230
+        }
+    }
+
+    function hsToRgb(hue, sat) {
+        var h = ((Number(hue) % 360) + 360) % 360
+        var s = Math.max(0, Math.min(100, Number(sat))) / 100
+        var c = s
+        var x = c * (1 - Math.abs((h / 60) % 2 - 1))
+        var r = 0, g = 0, b = 0
+        if (h < 60) { r = c; g = x }
+        else if (h < 120) { r = x; g = c }
+        else if (h < 180) { g = c; b = x }
+        else if (h < 240) { g = x; b = c }
+        else if (h < 300) { r = x; b = c }
+        else { r = c; b = x }
+        return { r: Math.round(r * 255), g: Math.round(g * 255), b: Math.round(b * 255) }
+    }
+
+    function kelvinToRgb(kelvin) {
+        var temp = Math.max(1000, Math.min(40000, Number(kelvin))) / 100
+        var r, g, b
+        if (temp <= 66) {
+            r = 255
+            g = temp <= 2 ? 0 : 99.4708025861 * Math.log(temp) - 161.1195681661
+            b = temp <= 19 ? 0 : 138.5177312231 * Math.log(temp - 10) - 305.0447927307
+        } else {
+            r = 329.698727446 * Math.pow(temp - 60, -0.1332047592)
+            g = 288.1221695283 * Math.pow(temp - 60, -0.0755148492)
+            b = 255
+        }
+        return {
+            r: Math.max(0, Math.min(255, Math.round(r))),
+            g: Math.max(0, Math.min(255, Math.round(g))),
+            b: Math.max(0, Math.min(255, Math.round(b)))
+        }
+    }
+
+    function rgbCss(rgb) {
+        function hex(n) {
+            var v = Math.max(0, Math.min(255, Math.round(Number(n) || 0)))
+            var s = v.toString(16)
+            return s.length < 2 ? "0" + s : s
+        }
+        return "#" + hex(rgb.r) + hex(rgb.g) + hex(rgb.b)
     }
 
     function parseEntityStamp(stamp) {
