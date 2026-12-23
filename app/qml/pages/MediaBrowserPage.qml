@@ -79,14 +79,14 @@ Page {
                        })
     }
 
-    function playItem(item) {
+    function playItem(item, index) {
         if (!dashboard || !item)
             return
         var contentId = item.media_content_id ? String(item.media_content_id) : ""
         if (!contentId.length)
             return
         if (page.isLocal) {
-            page.openLocalItem(item)
+            page.openLocalItem(item, index)
             return
         }
         if (!page.entityId.length)
@@ -95,25 +95,53 @@ Page {
                             item.media_content_type ? String(item.media_content_type) : "")
     }
 
-    function openLocalItem(item) {
+    function isImageItem(item) {
+        if (!item || item.can_expand)
+            return false
+        var cls = item.media_class ? String(item.media_class).toLowerCase() : ""
+        if (cls === "image")
+            return true
+        var ct = item.media_content_type ? String(item.media_content_type).toLowerCase() : ""
+        if (ct.indexOf("image/") === 0)
+            return true
+        var id = item.media_content_id ? String(item.media_content_id).toLowerCase() : ""
+        var q = id.indexOf("?")
+        if (q >= 0)
+            id = id.slice(0, q)
+        return /\.(png|jpe?g|gif|webp|bmp|svg)$/.test(id)
+    }
+
+    function openImageGallery(index) {
+        pageStack.push(Qt.resolvedUrl("MediaImagePage.qml"), {
+                           dashboard: page.dashboard,
+                           sourceItems: page.mediaChildren,
+                           initialIndex: index
+                       })
+    }
+
+    function openLocalItem(item, index) {
         if (!dashboard || !item)
             return
         var contentId = item.media_content_id ? String(item.media_content_id) : ""
         if (!contentId.length)
             return
+        if (page.isImageItem(item)) {
+            page.openImageGallery(index)
+            return
+        }
         page.pendingOpenId = contentId
         page.pendingOpenTitle = item.title ? String(item.title) : ""
         page.loading = true
         dashboard.openBrowsableMedia(contentId)
     }
 
-    function activateChild(item) {
+    function activateChild(item, index) {
         if (!item)
             return
         if (item.can_expand)
             page.openChild(item)
         else if (item.can_play)
-            page.playItem(item)
+            page.playItem(item, index)
     }
 
     function thumbPath(item) {
@@ -166,8 +194,13 @@ Page {
             // file:// means we downloaded an image into the media cache.
             if (mime.indexOf("image/") === 0 || url.indexOf("file://") === 0) {
                 pageStack.push(Qt.resolvedUrl("MediaImagePage.qml"), {
-                                   titleText: title,
-                                   sourceUrl: url
+                                   dashboard: page.dashboard,
+                                   sourceItems: [{
+                                       media_content_id: String(mediaContentId),
+                                       title: title,
+                                       sourceUrl: url
+                                   }],
+                                   initialIndex: 0
                                })
             }
         }
@@ -280,7 +313,7 @@ Page {
                 if (row.isPlayer)
                     page.openPlayer(item.entity_id)
                 else
-                    page.activateChild(item)
+                    page.activateChild(item, index)
             }
 
             RoundedImage {
@@ -354,7 +387,7 @@ Page {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: !row.isPlayer && !!item.can_play && !!item.can_expand
                 icon.source: "image://theme/icon-m-play"
-                onClicked: page.playItem(item)
+                onClicked: page.playItem(item, index)
             }
         }
 

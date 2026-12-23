@@ -107,9 +107,7 @@ CardChrome {
         visible: root.showName
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
-        text: (card && card.name) ? card.name
-              : ((dashboard && root.rev >= 0)
-                 ? dashboard.friendlyName(root.entityId, "Button") : "Button")
+        text: root.rev >= 0 ? root.configName(root.entityId, "Button") : "Button"
         color: Theme.primaryColor
         font.pixelSize: Theme.fontSizeSmall
     }

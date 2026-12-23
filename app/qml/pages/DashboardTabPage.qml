@@ -46,7 +46,8 @@ SilicaFlickable {
     Column {
         id: column
         width: parent.width
-        y: flick.topInset + (flick.panelMap ? 0 : Theme.paddingSmall)
+        y: flick.topInset + (flick.panelMap ? 0
+                               : (badges.visible ? Theme.paddingLarge : Theme.paddingSmall))
         spacing: Theme.paddingMedium
 
         Flow {

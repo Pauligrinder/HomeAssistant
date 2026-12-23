@@ -4,7 +4,7 @@
 
 Name:       harbour-helmsman
 Summary:    Semi-native Home Assistant client
-Version:    0.6.14
+Version:    0.6.15
 Release:    1
 License:    ASL 2.0
 URL:        https://github.com
@@ -91,6 +91,12 @@ done
 %config %{_sysconfdir}/sailjail/permissions/%{name}.profile
 
 %changelog
+* Wed Dec 23 2026 Pauli Kettunen <pauligrinder@gmail.com> - 0.6.15-1
+- Add Entity details level setting (Minimal / Some / A bit more / Everything) and hide redundant pulley items.
+- Show full supported device controls on the details page (including light effects, flash, and per-domain controls).
+- Open media browser images in a lazy-loaded swipeable gallery with "Download to device" pulley action.
+- Add About page, cover/valve buttons in Entities card, configured card names, tab/badge/cover polish, and card action/visibility fixes.
+
 * Fri Dec 04 2026 Pauli Kettunen <pauligrinder@gmail.com> - 0.6.14-1
 - Dashboard tabs fill the page, share the width evenly, and open the pulley above the tabs.
 - Views are built before they are swiped to, so changing tabs stays smooth.

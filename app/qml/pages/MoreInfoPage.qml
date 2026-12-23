@@ -19,6 +19,8 @@ Page {
             if (entityId === page.entityId) {
                 page.entityTick++
                 page.refreshPicture()
+            } else if (page.shownEntities[entityId]) {
+                page.entityTick++
             }
         }
         onMediaCached: {
@@ -27,6 +29,11 @@ Page {
         }
     }
     readonly property bool on: (dashboard && rev >= 0) ? dashboard.isOn(entityId) : false
+    // CoverEntityFeature.SET_POSITION = 4, SET_TILT_POSITION = 128
+    readonly property bool coverSupportsPosition: page.coverFeatureSupported(4)
+            || page.coverAttrDefined("current_position")
+    readonly property bool coverSupportsTilt: page.coverFeatureSupported(128)
+            || page.coverAttrDefined("current_tilt_position")
     readonly property real latitude: page.locationLatitude()
     readonly property real longitude: page.locationLongitude()
     readonly property real locationRadius: page.locationAccuracy()
@@ -34,8 +41,18 @@ Page {
                                         && Math.abs(page.latitude) <= 90
                                         && Math.abs(page.longitude) <= 180
                                         && !(page.latitude === 0 && page.longitude === 0)
-    readonly property var lightGroupMembers: page.lightMemberIds(page.entityId)
-    readonly property var compactMembers: page.compactMemberIds(page.entityId)
+    // Set in Helmsman settings: 0 minimal, 1 adds history, 2 adds times and
+    // attributes, 3 adds the rest of the device and full light group controls.
+    readonly property int detailsLevel: hassClient ? hassClient.detailsLevel : 0
+    // These feed Repeaters. refreshLists() replaces them only when the ids
+    // change, so a state update cannot rebuild a slider that is being dragged.
+    property var lightGroupMembers: []
+    property var compactMembers: []
+    property var relatedControls: []
+    property var relatedSensors: []
+    property var relatedOther: []
+    property var attributeKeys: []
+    property var shownEntities: ({})
     readonly property string deviceId: (dashboard && page.rev >= 0 && page.entityId.length)
                                        ? String(dashboard.deviceIdFor(page.entityId) || "") : ""
     property int clockTick: 0
@@ -80,8 +97,127 @@ Page {
         onTriggered: page.clockTick++
     }
 
-    onEntityIdChanged: page.refreshPicture()
-    Component.onCompleted: page.refreshPicture()
+    onEntityIdChanged: {
+        page.refreshPicture()
+        page.refreshLists()
+    }
+    onRevChanged: page.refreshLists()
+    onDetailsLevelChanged: page.refreshLists()
+    Component.onCompleted: {
+        page.refreshPicture()
+        page.refreshLists()
+    }
+
+    function refreshLists() {
+        var lights = page.lightMemberIds(page.entityId)
+        var members = page.compactMemberIds(page.entityId)
+        var related = page.detailsLevel >= 3
+                ? page.relatedIds(lights.concat(members)) : []
+        page.lightGroupMembers = page.keepList(page.lightGroupMembers, lights)
+        page.compactMembers = page.keepList(page.compactMembers, members)
+        page.relatedControls = page.keepList(page.relatedControls,
+                                             page.relatedBucket("controls", related))
+        page.relatedSensors = page.keepList(page.relatedSensors,
+                                            page.relatedBucket("sensors", related))
+        page.relatedOther = page.keepList(page.relatedOther,
+                                          page.relatedBucket("other", related))
+        page.attributeKeys = page.keepList(page.attributeKeys,
+                                           page.detailsLevel >= 2 ? page.attributeKeyList() : [])
+        var shown = {}
+        var all = lights.concat(members, related)
+        for (var i = 0; i < all.length; ++i)
+            shown[String(all[i])] = true
+        page.shownEntities = shown
+    }
+
+    function keepList(current, next) {
+        return JSON.stringify(current) === JSON.stringify(next) ? current : next
+    }
+
+    // Entities on the same device, minus the group members already listed.
+    function relatedIds(skipIds) {
+        if (!dashboard || !page.entityId.length)
+            return []
+        var skip = {}
+        for (var i = 0; i < skipIds.length; ++i)
+            skip[String(skipIds[i])] = true
+        var related = dashboard.relatedEntities(page.entityId) || []
+        var out = []
+        for (var j = 0; j < related.length; ++j) {
+            var id = String(related[j] || "")
+            if (id.length && !skip[id])
+                out.push(id)
+        }
+        return out
+    }
+
+    function relatedBucket(kind, all) {
+        var out = []
+        for (var i = 0; i < all.length; ++i) {
+            var id = all[i]
+            var domain = dashboard.domainOf(id)
+            var control = dashboard.isToggleable(id)
+                          || domain === "number" || domain === "input_number"
+                          || domain === "select" || domain === "input_select"
+            var sensor = domain === "sensor" || domain === "binary_sensor"
+            if (kind === (control ? "controls" : (sensor ? "sensors" : "other")))
+                out.push(id)
+        }
+        return out
+    }
+
+    // HA shows the level in place of "On", and next to "Open" for covers.
+    function headerState() {
+        if (!dashboard || page.rev < 0)
+            return ""
+        var state = dashboard.formatState(page.entityId)
+        if (page.domain === "light" && page.on) {
+            var level = Number(dashboard.attribute(page.entityId, "brightness"))
+            if (isFinite(level) && level > 0)
+                return Math.max(1, Math.round(level * 100 / 255)) + "%"
+        }
+        if (page.domain === "cover" || page.domain === "valve") {
+            var position = dashboard.attribute(page.entityId, "current_position")
+            if (position !== undefined && position !== null && Number(position) > 0)
+                return state + " · " + Math.round(Number(position)) + "%"
+        }
+        return state
+    }
+
+    // Only for entities that are really turned on and off. The rest have
+    // controls of their own in EntityControls.
+    function powerButtonShown() {
+        if (!dashboard || page.rev < 0)
+            return false
+        if (page.domain === "camera")
+            return page.cameraPowerSupported()
+        if (!dashboard.isToggleable(page.entityId))
+            return false
+        var features = Number(dashboard.attribute(page.entityId, "supported_features")) || 0
+        switch (page.domain) {
+        case "cover":
+        case "valve":
+        case "lock":
+        case "vacuum":
+        case "alarm_control_panel":
+        case "siren":
+        case "button":
+        case "input_button":
+            return false
+        case "media_player":
+            return (features & (page.on ? 256 : 128)) !== 0
+        case "water_heater":
+            return (features & 8) !== 0
+        case "climate":
+            var modes = dashboard.attribute(page.entityId, "hvac_modes") || []
+            for (var i = 0; i < modes.length; ++i) {
+                if (String(modes[i]) === "off")
+                    return false
+            }
+            return (features & (page.on ? 128 : 256)) !== 0
+        }
+        return true
+    }
 
     SilicaFlickable {
         id: flick
@@ -89,20 +225,17 @@ Page {
         contentHeight: column.height + Theme.paddingLarge
 
         PullDownMenu {
+            // Holds only what the page does not already show.
+            visible: page.detailsLevel < 2 || page.domain === "camera"
+                     || (page.detailsLevel < 3 && page.deviceId.length > 0)
             MenuItem {
                 text: i18n.translation("history")
-                visible: page.entityId.length > 0
-                onClicked: {
-                    pageStack.push(Qt.resolvedUrl("HistoryTimelinePage.qml"), {
-                                       hassClient: page.hassClient,
-                                       mdiIcons: page.mdiIcons,
-                                       entityId: page.entityId
-                                   })
-                }
+                visible: page.entityId.length > 0 && page.detailsLevel < 1
+                onClicked: page.openHistory()
             }
             MenuItem {
                 text: i18n.translation("details")
-                visible: page.entityId.length > 0
+                visible: page.entityId.length > 0 && page.detailsLevel < 2
                 onClicked: {
                     pageStack.push(Qt.resolvedUrl("EntityDetailsPage.qml"), {
                                        hassClient: page.hassClient,
@@ -113,7 +246,7 @@ Page {
             }
             MenuItem {
                 text: i18n.translation("device")
-                visible: page.deviceId.length > 0
+                visible: page.deviceId.length > 0 && page.detailsLevel < 3
                 onClicked: page.openDevice()
             }
             MenuItem {
@@ -191,7 +324,7 @@ Page {
                 font.pixelSize: Theme.fontSizeLarge
                 wrapMode: Text.Wrap
                 visible: page.domain !== "script"
-                text: (dashboard && page.rev >= 0) ? dashboard.formatState(page.entityId) : ""
+                text: page.headerState()
             }
 
             Label {
@@ -204,6 +337,25 @@ Page {
                 wrapMode: Text.Wrap
                 visible: text.length > 0
                 text: page.relativeChanged()
+            }
+
+            Loader {
+                width: parent.width
+                active: page.detailsLevel >= 1
+                visible: active
+                sourceComponent: historyComponent
+            }
+
+            DetailItem {
+                label: i18n.translation("last_changed")
+                value: visible ? page.formatEntityTime("last_changed") : ""
+                visible: page.detailsLevel >= 2
+            }
+
+            DetailItem {
+                label: i18n.translation("last_updated")
+                value: visible ? page.formatEntityTime("last_updated") : ""
+                visible: page.detailsLevel >= 2
             }
 
             Button {
@@ -259,8 +411,7 @@ Page {
 
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
-                visible: dashboard && page.rev >= 0 && (dashboard.isToggleable(page.entityId)
-                         || page.cameraPowerSupported())
+                visible: page.powerButtonShown()
                 text: {
                     if (page.domain === "script")
                         return i18n.translation("run")
@@ -269,6 +420,10 @@ Page {
                 onClicked: {
                     if (page.domain === "camera")
                         dashboard.callService("camera",
+                                              page.on ? "turn_off" : "turn_on",
+                                              {}, page.entityId)
+                    else if (page.domain === "water_heater")
+                        dashboard.callService("water_heater",
                                               page.on ? "turn_off" : "turn_on",
                                               {}, page.entityId)
                     else
@@ -304,51 +459,18 @@ Page {
                 }
             }
 
-            Row {
-                anchors.horizontalCenter: parent.horizontalCenter
-                visible: page.domain === "climate"
-                spacing: Theme.paddingMedium
-                Button {
-                    text: "−"
-                    onClicked: {
-                        var t = Number(dashboard.attribute(page.entityId, "temperature"))
-                        dashboard.callService("climate", "set_temperature",
-                                              { "temperature": t - 0.5 }, page.entityId)
-                    }
-                }
-                Button {
-                    text: "+"
-                    onClicked: {
-                        var t = Number(dashboard.attribute(page.entityId, "temperature"))
-                        dashboard.callService("climate", "set_temperature",
-                                              { "temperature": t + 0.5 }, page.entityId)
-                    }
-                }
-            }
-
-            Row {
-                anchors.horizontalCenter: parent.horizontalCenter
-                visible: page.domain === "cover"
-                spacing: Theme.paddingMedium
-                Button {
-                    text: i18n.translation("open")
-                    onClicked: dashboard.callService("cover", "open_cover", {}, page.entityId)
-                }
-                Button {
-                    text: i18n.translation("stop")
-                    onClicked: dashboard.callService("cover", "stop_cover", {}, page.entityId)
-                }
-                Button {
-                    text: i18n.translation("close")
-                    onClicked: dashboard.callService("cover", "close_cover", {}, page.entityId)
-                }
+            EntityControls {
+                width: parent.width
+                dashboard: page.dashboard
+                mdiIcons: page.mdiIcons
+                entityId: page.entityId
+                rev: page.rev
             }
 
             Slider {
                 id: coverSlider
                 width: parent.width
-                visible: page.domain === "cover" && dashboard && page.rev >= 0
-                         && dashboard.attribute(page.entityId, "current_position") !== undefined
+                visible: page.domain === "cover" && page.coverSupportsPosition
                 minimumValue: 0
                 maximumValue: 100
                 valueText: Math.round(value) + "%"
@@ -362,6 +484,26 @@ Page {
                 }
                 onReleased: dashboard.callService("cover", "set_cover_position",
                                                   { "position": Math.round(value) }, page.entityId)
+            }
+
+            Slider {
+                id: coverTiltSlider
+                width: parent.width
+                visible: page.domain === "cover" && page.coverSupportsTilt
+                minimumValue: 0
+                maximumValue: 100
+                valueText: Math.round(value) + "%"
+                label: i18n.translation("tilt")
+                Binding {
+                    target: coverTiltSlider
+                    property: "value"
+                    when: !coverTiltSlider.down
+                    value: (dashboard && page.rev >= 0)
+                           ? Number(dashboard.attribute(page.entityId, "current_tilt_position")) : 0
+                }
+                onReleased: dashboard.callService("cover", "set_cover_tilt_position",
+                                                  { "tilt_position": Math.round(value) },
+                                                  page.entityId)
             }
 
             Slider {
@@ -422,14 +564,14 @@ Page {
 
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
-                visible: page.domain === "input_datetime" && page.datetimeHasDate()
+                visible: page.datetimeHasDate()
                 text: page.datetimeDateLabel()
                 onClicked: page.openDateHelper()
             }
 
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
-                visible: page.domain === "input_datetime" && page.datetimeHasTime()
+                visible: page.datetimeHasTime()
                 text: page.datetimeTimeLabel()
                 onClicked: page.openTimeHelper()
             }
@@ -437,6 +579,75 @@ Page {
             Repeater {
                 model: page.compactMembers
                 delegate: memberRow
+            }
+
+            SectionHeader {
+                text: i18n.translation("controls")
+                visible: page.relatedControls.length > 0
+            }
+
+            Repeater {
+                model: page.relatedControls
+                delegate: memberRow
+            }
+
+            SectionHeader {
+                text: i18n.translation("sensors")
+                visible: page.relatedSensors.length > 0
+            }
+
+            Repeater {
+                model: page.relatedSensors
+                delegate: memberRow
+            }
+
+            SectionHeader {
+                text: i18n.translation("related")
+                visible: page.relatedOther.length > 0
+            }
+
+            Repeater {
+                model: page.relatedOther
+                delegate: memberRow
+            }
+
+            SectionHeader {
+                text: i18n.translation("attributes")
+                visible: page.attributeKeys.length > 0
+            }
+
+            Repeater {
+                model: page.attributeKeys
+                DetailItem {
+                    label: modelData
+                    value: page.attributeText(modelData)
+                }
+            }
+
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: page.detailsLevel >= 3 && page.deviceId.length > 0
+                text: i18n.translation("device")
+                onClicked: page.openDevice()
+            }
+        }
+    }
+
+    Component {
+        id: historyComponent
+        Column {
+            spacing: Theme.paddingMedium
+
+            HistoryGraph {
+                width: parent.width
+                dashboard: page.dashboard
+                entityId: page.entityId
+            }
+
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: i18n.translation("history")
+                onClicked: page.openHistory()
             }
         }
     }
@@ -459,7 +670,12 @@ Page {
             spacing: Theme.paddingSmall
             property string targetId: ""
             property bool showMemberHeader: false
+            // Members of a light group stay a plain row unless everything is shown.
+            readonly property bool full: !controls.showMemberHeader || page.detailsLevel >= 3
             readonly property int rev: page.rev
+            readonly property int features: (dashboard && controls.rev >= 0 && controls.targetId.length)
+                                            ? (Number(dashboard.attribute(controls.targetId,
+                                                                          "supported_features")) || 0) : 0
             readonly property bool on: dashboard && controls.rev >= 0 && controls.targetId.length
                                       ? dashboard.isOn(controls.targetId) : false
             readonly property bool supportsBrightness: page.lightIsDimmable(controls.targetId)
@@ -569,7 +785,8 @@ Page {
             Slider {
                 id: brightness
                 width: parent.width
-                visible: !controls.showMemberHeader && controls.supportsBrightness && controls.on
+                visible: controls.full && controls.supportsBrightness
+                         && (controls.on || !controls.showMemberHeader)
                 minimumValue: 0
                 maximumValue: 100
                 valueText: Math.round(value) + "%"
@@ -593,9 +810,10 @@ Page {
             }
 
             Row {
-                width: parent.width
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
                 spacing: Theme.paddingMedium
-                visible: !controls.showMemberHeader && controls.on
+                visible: controls.full && controls.on
                          && (controls.supportsColorTemp || controls.supportsColor)
 
                 Button {
@@ -627,7 +845,7 @@ Page {
             Slider {
                 id: temperature
                 width: parent.width
-                visible: !controls.showMemberHeader && controls.supportsColorTemp && controls.on
+                visible: controls.full && controls.supportsColorTemp && controls.on
                          && controls.activeColorPane === "white"
                 minimumValue: controls.minKelvin
                 maximumValue: controls.maxKelvin
@@ -658,13 +876,16 @@ Page {
             Slider {
                 id: hueSlider
                 width: parent.width
-                visible: !controls.showMemberHeader && controls.supportsColor && controls.on
+                visible: controls.full && controls.supportsColor && controls.on
                          && controls.activeColorPane === "color"
                 minimumValue: 0
                 maximumValue: 360
                 stepSize: 1
                 valueText: Math.round(value)
                 label: i18n.translation("hue")
+                // The handle and bar show the picked colour while dragging.
+                color: Qt.hsva((value % 360) / 360, 1, 1, 1)
+                highlightColor: color
                 Binding {
                     target: hueSlider
                     property: "value"
@@ -677,13 +898,15 @@ Page {
             Slider {
                 id: satSlider
                 width: parent.width
-                visible: !controls.showMemberHeader && controls.supportsColor && controls.on
+                visible: controls.full && controls.supportsColor && controls.on
                          && controls.activeColorPane === "color"
                 minimumValue: 0
                 maximumValue: 100
                 stepSize: 1
                 valueText: Math.round(value) + "%"
                 label: i18n.translation("saturation")
+                color: Qt.hsva((hueSlider.value % 360) / 360, value / 100, 1, 1)
+                highlightColor: color
                 Binding {
                     target: satSlider
                     property: "value"
@@ -696,7 +919,7 @@ Page {
             Column {
                 width: parent.width
                 spacing: Theme.paddingSmall
-                visible: !controls.showMemberHeader && controls.on
+                visible: controls.full && controls.on
                          && controls.favoriteColors.length > 0
 
                 Repeater {
@@ -704,8 +927,7 @@ Page {
                     Row {
                         id: favRow
                         property int rowIndex: index
-                        x: Theme.horizontalPageMargin
-                        width: parent.width - 2 * Theme.horizontalPageMargin
+                        anchors.horizontalCenter: parent.horizontalCenter
                         spacing: Theme.paddingSmall
 
                         Repeater {
@@ -716,9 +938,9 @@ Page {
                                                           ? controls.favoriteColors[favIndex] : null
                                 visible: !!fav
                                 width: {
-                                    var gap = Theme.paddingSmall
-                                    return Math.max(Theme.iconSizeSmall,
-                                                    Math.floor((parent.width - 3 * gap) / 4))
+                                    var room = controls.width - 2 * Theme.horizontalPageMargin
+                                               - 3 * Theme.paddingSmall
+                                    return Math.max(Theme.iconSizeSmall, Math.floor(room / 8))
                                 }
                                 height: width
                                 radius: Theme.paddingSmall
@@ -736,6 +958,28 @@ Page {
                     }
                 }
             }
+
+            ActionCombo {
+                visible: controls.full && stableOptions.length > 0
+                         && (controls.on || !controls.showMemberHeader)
+                label: i18n.translation("effect")
+                prettify: false
+                options: (dashboard && controls.rev >= 0 && controls.targetId.length
+                          && (controls.features & 4))
+                         ? dashboard.attribute(controls.targetId, "effect_list") : []
+                current: (dashboard && controls.rev >= 0 && controls.targetId.length)
+                         ? String(dashboard.attribute(controls.targetId, "effect") || "") : ""
+                onPicked: dashboard.callService("light", "turn_on", { "effect": option },
+                                                controls.targetId)
+            }
+
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: !controls.showMemberHeader && (controls.features & 8) !== 0
+                text: i18n.translation("flash")
+                onClicked: dashboard.callService("light", "turn_on", { "flash": "short" },
+                                                 controls.targetId)
+            }
         }
     }
 
@@ -750,9 +994,15 @@ Page {
                                                   ? dashboard.domainOf(row.memberId) : ""
             readonly property bool coverMember: row.memberDomain === "cover"
                                                 || row.memberDomain === "valve"
-            readonly property bool toggleMember: !row.coverMember && dashboard && page.rev >= 0
-                                                 && row.memberId.length
-                                                 && dashboard.isToggleable(row.memberId)
+            readonly property bool pressMember: row.memberDomain === "button"
+                                                || row.memberDomain === "input_button"
+            readonly property bool runMember: row.memberDomain === "script"
+                                              || row.memberDomain === "scene"
+            readonly property bool toggleMember: !!(!row.coverMember && !row.pressMember
+                                                    && !row.runMember
+                                                    && dashboard && page.rev >= 0
+                                                    && row.memberId.length
+                                                    && dashboard.isToggleable(row.memberId))
 
             onClicked: {
                 if (!row.memberId.length)
@@ -774,6 +1024,7 @@ Page {
                     y: (parent.height - height) / 2
                     width: Math.max(0, parent.width - memberStateLabel.width - Theme.paddingSmall
                                     - (memberToggle.visible ? memberToggle.width + Theme.paddingSmall : 0)
+                                    - (memberRun.visible ? memberRun.width + Theme.paddingSmall : 0)
                                     - (coverButtons.visible ? coverButtons.width + Theme.paddingSmall : 0))
                     text: (dashboard && page.rev >= 0 && row.memberId.length)
                           ? dashboard.friendlyName(row.memberId) : row.memberId
@@ -787,7 +1038,7 @@ Page {
                     y: (parent.height - height) / 2
                     width: Math.min(implicitWidth, row.width * 0.35)
                     horizontalAlignment: Text.AlignRight
-                    text: (dashboard && page.rev >= 0 && row.memberId.length)
+                    text: (dashboard && page.rev >= 0 && row.memberId.length && !memberRun.visible)
                           ? dashboard.formatState(row.memberId) : ""
                     font.pixelSize: Theme.fontSizeExtraSmall
                     color: Theme.secondaryColor
@@ -822,12 +1073,26 @@ Page {
                     }
                 }
 
+                Button {
+                    id: memberRun
+                    y: (parent.height - height) / 2
+                    visible: row.pressMember || row.runMember
+                    preferredWidth: Theme.buttonWidthExtraSmall
+                    height: Theme.itemSizeExtraSmall
+                    text: row.pressMember ? i18n.translation("press") : i18n.translation("run")
+                    onClicked: {
+                        if (dashboard && row.memberId.length)
+                            dashboard.toggle(row.memberId)
+                    }
+                }
+
                 Switch {
                     id: memberToggle
                     y: (parent.height - height) / 2
                     visible: row.toggleMember
                     automaticCheck: false
-                    checked: row.toggleMember ? dashboard.isOn(row.memberId) : false
+                    checked: (row.toggleMember && page.rev >= 0)
+                             ? dashboard.isOn(row.memberId) : false
                     onClicked: {
                         if (dashboard && row.memberId.length)
                             dashboard.toggle(row.memberId)
@@ -867,6 +1132,29 @@ Page {
             return fallback
         var n = Number(dashboard.attribute(page.entityId, key))
         return isFinite(n) && (key !== "step" || n > 0) ? n : fallback
+    }
+
+    function coverAttrDefined(name) {
+        if (!dashboard || page.rev < 0 || page.domain !== "cover")
+            return false
+        var value = dashboard.attribute(page.entityId, name)
+        return value !== undefined && value !== null
+    }
+
+    function coverFeatureSupported(mask) {
+        if (!dashboard || page.rev < 0 || page.domain !== "cover")
+            return false
+        var features = Number(dashboard.attribute(page.entityId, "supported_features"))
+        return isFinite(features) && (features & mask) !== 0
+    }
+
+    function formatAttributeValue(key, val) {
+        if (key === "brightness") {
+            var b = Number(val)
+            if (isFinite(b))
+                return Math.round(b * 100 / 255) + "%"
+        }
+        return String(val)
     }
 
     function selectOptionList() {
@@ -1159,23 +1447,25 @@ Page {
                 }]
     }
 
-    function attributeList() {
+    function attributeKeyList() {
         if (!dashboard || page.rev < 0)
             return []
         var st = dashboard.entity(page.entityId)
         var attrs = st && st.attributes ? st.attributes : {}
         var out = []
         for (var key in attrs) {
-            if (!attrs.hasOwnProperty(key))
+            if (typeof attrs[key] === "object" || key === "access_token" || key === "entity_picture")
                 continue
-            var val = attrs[key]
-            if (typeof val === "object")
-                continue
-            if (key === "access_token" || key === "entity_picture")
-                continue
-            out.push({ "key": key, "value": String(val) })
+            out.push(key)
         }
         return out
+    }
+
+    function attributeText(key) {
+        if (!dashboard || page.rev < 0)
+            return ""
+        var val = dashboard.attribute(page.entityId, key)
+        return (val === undefined || val === null) ? "" : page.formatAttributeValue(key, val)
     }
 
     function numberLabel(value) {
@@ -1206,16 +1496,35 @@ Page {
     }
 
     function datetimeHasDate() {
-        return page.datetimeFlag("has_date")
+        if (page.domain === "date" || page.domain === "datetime")
+            return true
+        return page.domain === "input_datetime" && page.datetimeFlag("has_date")
     }
 
     function datetimeHasTime() {
-        return page.datetimeFlag("has_time")
+        if (page.domain === "time" || page.domain === "datetime")
+            return true
+        return page.domain === "input_datetime" && page.datetimeFlag("has_time")
+    }
+
+    function twoDigits(n) {
+        return ("0" + n).slice(-2)
     }
 
     function datetimeSplit() {
         var state = (dashboard && page.rev >= 0)
                 ? String(dashboard.entityState(page.entityId) || "") : ""
+        if (page.domain === "datetime") {
+            // datetime entities report UTC, unlike the input_datetime helper.
+            var when = page.parseEntityStamp(state)
+            if (!when)
+                return { date: "", time: "" }
+            return {
+                date: when.getFullYear() + "-" + page.twoDigits(when.getMonth() + 1)
+                      + "-" + page.twoDigits(when.getDate()),
+                time: page.twoDigits(when.getHours()) + ":" + page.twoDigits(when.getMinutes())
+            }
+        }
         var both = state.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/)
         if (both)
             return { date: both[1], time: both[2] }
@@ -1239,6 +1548,25 @@ Page {
     function applyDatetime(dateStr, timeStr) {
         if (!dashboard)
             return
+        if (page.domain === "date") {
+            dashboard.callService("date", "set_value", { "date": dateStr }, page.entityId)
+            return
+        }
+        if (page.domain === "time") {
+            dashboard.callService("time", "set_value", { "time": timeStr }, page.entityId)
+            return
+        }
+        if (page.domain === "datetime") {
+            var now = new Date()
+            var day = dateStr && dateStr.length
+                    ? dateStr : now.getFullYear() + "-" + page.twoDigits(now.getMonth() + 1)
+                                + "-" + page.twoDigits(now.getDate())
+            dashboard.callService("datetime", "set_value", {
+                                      "datetime": day + " " + (timeStr && timeStr.length
+                                                               ? timeStr : "00:00:00")
+                                  }, page.entityId)
+            return
+        }
         var data = {}
         if (page.datetimeHasDate() && dateStr && dateStr.length)
             data.date = dateStr
@@ -1281,6 +1609,14 @@ Page {
             var mm = ("0" + dialog.minute).slice(-2)
             page.applyDatetime(page.datetimeSplit().date, hh + ":" + mm + ":00")
         })
+    }
+
+    function openHistory() {
+        pageStack.push(Qt.resolvedUrl("HistoryTimelinePage.qml"), {
+                           hassClient: page.hassClient,
+                           mdiIcons: page.mdiIcons,
+                           entityId: page.entityId
+                       })
     }
 
     function openDevice() {

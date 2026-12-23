@@ -305,7 +305,7 @@ CoverBackground {
             return
         }
         var name = cover.favoriteWatermarkMdi(cover.leftEntity)
-        var path = name.length ? mdiIcons.renderIconFile(name, "#FFFFFF", 256) : ""
+        var path = name.length ? mdiIcons.renderIconFile(name, String(Theme.primaryColor), 256) : ""
         cover.favoriteWatermarkPath = path || ""
     }
 
@@ -394,12 +394,14 @@ CoverBackground {
     // Required for the ambience wallpaper to remain visible behind the tint.
     transparent: true
 
+    // Only notifications tint the cover. Otherwise it looks like every other app.
     // Use item opacity (not #AARRGGBB in a gradient) — cover gradients often
     // composite as opaque and completely hide the ambience.
     Rectangle {
         anchors.fill: parent
-        color: cover.showingNotification ? cover.notificationColor : "#03A9F4"
-        opacity: cover.showingNotification ? 0.72 : 0.32
+        visible: cover.showingNotification
+        color: cover.notificationColor
+        opacity: 0.72
     }
 
     // Default house watermark when idle: full cover height, half off the right edge.
@@ -463,8 +465,8 @@ CoverBackground {
                 var chimR = 33.5
                 var chimTop = 6.5
 
-                ctx.fillStyle = "#FFFFFF"
-                ctx.strokeStyle = "#FFFFFF"
+                ctx.fillStyle = String(Theme.primaryColor)
+                ctx.strokeStyle = String(Theme.primaryColor)
                 ctx.lineJoin = "round"
                 ctx.lineCap = "round"
                 ctx.lineWidth = Math.max(1.5, s * 1.15)
@@ -501,6 +503,14 @@ CoverBackground {
                 ctx.arc(X(50), Y(26.5), 4.6 * s, 0, Math.PI * 2)
                 ctx.fill()
                 ctx.globalCompositeOperation = "source-over"
+            }
+
+            Connections {
+                target: Theme
+                onPrimaryColorChanged: {
+                    homeCanvas.requestPaint()
+                    cover.updateFavoriteWatermark()
+                }
             }
 
             Component.onCompleted: requestPaint()
@@ -602,7 +612,7 @@ CoverBackground {
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             truncationMode: TruncationMode.Fade
-            color: "white"
+            color: Theme.primaryColor
             text: hassClient && hassClient.instanceName.length > 0
                   ? hassClient.instanceName
                   : "Helmsman"
@@ -639,7 +649,7 @@ CoverBackground {
             visible: cover.endpointIcon.length > 0
             mdiIcons: cover.mdiIcons
             name: cover.endpointIcon
-            iconColor: "#CCFFFFFF"
+            iconColor: Theme.secondaryColor
         }
     }
 
@@ -716,7 +726,7 @@ CoverBackground {
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
-                color: "white"
+                color: Theme.primaryColor
                 font.pixelSize: Theme.fontSizeMedium
                 font.bold: cover.favoriteEmphasized(cover.leftEntity)
                 text: cover.favoriteName(cover.leftEntity)
@@ -725,7 +735,7 @@ CoverBackground {
             Label {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
-                color: "#CCFFFFFF"
+                color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeSmall
                 visible: cover.favoriteStateLabel(cover.leftEntity).length > 0
                 text: cover.favoriteStateLabel(cover.leftEntity)
@@ -750,7 +760,7 @@ CoverBackground {
                         wrapMode: Text.Wrap
                         maximumLineCount: 3
                         elide: Text.ElideRight
-                        color: "white"
+                        color: Theme.primaryColor
                         font.pixelSize: Theme.fontSizeSmall
                         font.bold: cover.favoriteEmphasized(modelData)
                         text: cover.favoriteName(modelData)
@@ -759,7 +769,7 @@ CoverBackground {
                     Label {
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
-                        color: "#CCFFFFFF"
+                        color: Theme.secondaryColor
                         font.pixelSize: Theme.fontSizeTiny
                         visible: cover.favoriteStateLabel(modelData).length > 0
                         text: cover.favoriteStateLabel(modelData)
@@ -778,7 +788,7 @@ CoverBackground {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             visible: cover.pageCount > 1
-            color: "#B3FFFFFF"
+            color: Theme.secondaryColor
             font.pixelSize: Theme.fontSizeTiny
             text: (cover.coverPage + 1) + " / " + cover.pageCount
         }
