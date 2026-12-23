@@ -65,6 +65,8 @@ class HassClient : public QObject
     Q_PROPERTY(bool nativeDashboardEnabled READ nativeDashboardEnabled WRITE setNativeDashboardEnabled NOTIFY nativeDashboardEnabledChanged)
     // When true, NativeHomePage shows a pulley item to flip native/web mode.
     Q_PROPERTY(bool dashboardModeToggleEnabled READ dashboardModeToggleEnabled WRITE setDashboardModeToggleEnabled NOTIFY dashboardModeToggleEnabledChanged)
+    // How much the entity page shows inline: 0 minimal, 1 some, 2 a bit more, 3 everything.
+    Q_PROPERTY(int detailsLevel READ detailsLevel WRITE setDetailsLevel NOTIFY detailsLevelChanged)
     Q_PROPERTY(QString webViewEngine READ webViewEngine WRITE setWebViewEngine NOTIFY webViewEngineChanged)
     Q_PROPERTY(QString webViewEngineActive READ webViewEngineActive CONSTANT)
     Q_PROPERTY(QVariantList availableWebViewEngines READ availableWebViewEngines NOTIFY availableWebViewEnginesChanged)
@@ -117,6 +119,7 @@ public:
     bool coverNotificationsEnabled() const;
     bool nativeDashboardEnabled() const;
     bool dashboardModeToggleEnabled() const;
+    int detailsLevel() const;
     QString webViewEngine() const;
     QString webViewEngineActive() const;
     QVariantList availableWebViewEngines() const;
@@ -141,6 +144,7 @@ public:
     void setCoverNotificationsEnabled(bool enabled);
     void setNativeDashboardEnabled(bool enabled);
     void setDashboardModeToggleEnabled(bool enabled);
+    void setDetailsLevel(int level);
     void setWebViewEngine(const QString &engine);
     void setUiLanguage(const QString &language);
 
@@ -211,6 +215,7 @@ signals:
     void coverNotificationsEnabledChanged();
     void nativeDashboardEnabledChanged();
     void dashboardModeToggleEnabledChanged();
+    void detailsLevelChanged();
     void webViewEngineChanged();
     void availableWebViewEnginesChanged();
     void uiLanguageChanged();
@@ -351,6 +356,8 @@ private:
     bool m_coverNotificationsEnabled;
     bool m_nativeDashboardEnabled;
     bool m_dashboardModeToggleEnabled;
+    int m_detailsLevel;
+    bool m_mobileRegisterInFlight;
     QString m_webViewEngine;
     QString m_webViewEngineActive;
     QVariantList m_availableWebViewEngines;

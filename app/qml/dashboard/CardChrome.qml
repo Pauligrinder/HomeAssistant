@@ -79,11 +79,31 @@ Rectangle {
     // Lovelace lets a card rename the entity it shows, and that name has to win
     // over the friendly name coming from Home Assistant.
     function configName(entityId, fallback) {
-        if (card && card.name)
-            return String(card.name)
+        return chrome.labelFor(entityId, card ? card.name : undefined, fallback)
+    }
+
+    // A configured name is plain text, or an object or list that picks parts
+    // such as the entity, device or area name.
+    function labelFor(entityId, name, fallback) {
+        if (typeof name === "string" && name.length)
+            return name
         if (!dashboard)
             return fallback ? fallback : entityId
+        if (name && typeof name === "object")
+            return dashboard.configuredName(entityId, name)
         return dashboard.friendlyName(entityId, fallback ? fallback : "")
+    }
+
+    // Whether tapping the icon does something of its own, as opposed to the
+    // tap falling through to the card.
+    readonly property bool iconHasAction: {
+        if (!card || !dashboard || !chrome.trackedEntityId.length)
+            return false
+        if (card.icon_tap_action) {
+            var type = String(card.icon_tap_action.action || "")
+            return type !== "none" && type !== "no-op"
+        }
+        return !!dashboard.isToggleable(chrome.trackedEntityId)
     }
 
     function entityId() {

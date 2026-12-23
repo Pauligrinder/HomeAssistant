@@ -23,12 +23,7 @@ CardChrome {
     readonly property bool showOverlay: root.showName || root.showState
     readonly property string nameText: {
         var _ = root.rev
-        if (card && card.name !== undefined && card.name !== null
-                && String(card.name).length)
-            return String(card.name)
-        if (root.entityId.length && dashboard && root.rev >= 0)
-            return dashboard.friendlyName(root.entityId)
-        return root.entityId
+        return root.configName(root.entityId, "")
     }
     readonly property string stateText: {
         var _ = root.rev

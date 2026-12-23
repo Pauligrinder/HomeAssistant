@@ -432,6 +432,8 @@ HassClient::HassClient(QObject *parent)
     , m_coverNotificationsEnabled(true)
     , m_nativeDashboardEnabled(true)
     , m_dashboardModeToggleEnabled(false)
+    , m_detailsLevel(0)
+    , m_mobileRegisterInFlight(false)
     , m_webViewEngine(QStringLiteral("stock"))
     , m_webViewEngineActive(g_webViewEngineActive)
     , m_uiLanguage(QString())
@@ -525,6 +527,8 @@ HassClient::HassClient(QObject *parent)
         m_nativeDashboardEnabled = ui.value(QStringLiteral("nativeDashboardEnabled")).toBool();
     if (ui.contains(QStringLiteral("dashboardModeToggleEnabled")))
         m_dashboardModeToggleEnabled = ui.value(QStringLiteral("dashboardModeToggleEnabled")).toBool();
+    if (ui.contains(QStringLiteral("detailsLevel")))
+        m_detailsLevel = qBound(0, ui.value(QStringLiteral("detailsLevel")).toInt(), 3);
     m_webViewEngine = preferredWebViewEngine(&ui);
     m_availableWebViewEngines = buildAvailableWebViewEngines();
     // Explicit Settings choice only — empty means System (HA profile, else phone).
@@ -592,6 +596,7 @@ LovelaceCoordinator *HassClient::lovelace() const { return m_lovelace; }
 bool HassClient::coverNotificationsEnabled() const { return m_coverNotificationsEnabled; }
 bool HassClient::nativeDashboardEnabled() const { return m_nativeDashboardEnabled; }
 bool HassClient::dashboardModeToggleEnabled() const { return m_dashboardModeToggleEnabled; }
+int HassClient::detailsLevel() const { return m_detailsLevel; }
 QString HassClient::webViewEngine() const { return m_webViewEngine; }
 QString HassClient::webViewEngineActive() const { return m_webViewEngineActive; }
 QVariantList HassClient::availableWebViewEngines() const { return m_availableWebViewEngines; }
@@ -898,6 +903,17 @@ void HassClient::setNativeDashboardEnabled(bool enabled)
     ui.setValue(QStringLiteral("nativeDashboardEnabled"), enabled);
     emit nativeDashboardEnabledChanged();
     syncLovelaceRunning();
+}
+
+void HassClient::setDetailsLevel(int level)
+{
+    const int bounded = qBound(0, level, 3);
+    if (m_detailsLevel == bounded)
+        return;
+    m_detailsLevel = bounded;
+    QSettings ui(AppSettings::filePath(), QSettings::IniFormat);
+    ui.setValue(QStringLiteral("detailsLevel"), bounded);
+    emit detailsLevelChanged();
 }
 
 void HassClient::setDashboardModeToggleEnabled(bool enabled)
@@ -1291,6 +1307,8 @@ void HassClient::watch(QNetworkReply *reply, RequestKind kind, bool busy)
         // it would have cleared or the next quiet refresh is blocked forever.
         if (m_pendingKind == RequestRefresh)
             m_pendingPushAfterRefresh = false;
+        if (m_pendingKind == RequestMobileRegister)
+            m_mobileRegisterInFlight = false;
         m_pendingReply->disconnect(this);
         m_pendingReply->abort();
         m_pendingReply->deleteLater();
@@ -2278,6 +2296,7 @@ void HassClient::onReplyFinished()
     }
 
     if (kind == RequestMobileRegister) {
+        m_mobileRegisterInFlight = false;
         setBusy(false);
         if (status != 200 && status != 201) {
             const QString message = jsonErrorMessage(
@@ -2591,6 +2610,8 @@ void HassClient::ensureMobileAppRegistration()
 
 void HassClient::registerMobileApp()
 {
+    if (m_mobileRegisterInFlight)
+        return;
     ensureDeviceId();
     ensureDeviceName();
 
@@ -2610,6 +2631,7 @@ void HassClient::registerMobileApp()
     body.insert(QStringLiteral("supports_encryption"), false);
     body.insert(QStringLiteral("app_data"), appData);
 
+    m_mobileRegisterInFlight = true;
     qWarning() << "Helmsman: registering mobile_app as" << m_deviceName;
     postJson(QStringLiteral("/api/mobile_app/registrations"), body, RequestMobileRegister);
 }
@@ -2661,9 +2683,9 @@ void HassClient::onMobileAppDeleted()
 {
     HelmsmanLog::info(QStringLiteral("auth"),
                       QStringLiteral("mobile_app deleted in HA; re-registering"));
-    // Rotate device_id so Home Assistant treats this as a new companion.
+    // Keep device_id so HA replaces the same companion registration instead of
+    // creating a second "Helmsman (...)" device in Settings → Devices.
     clearMobileRegistration();
-    m_deviceId.clear();
     if (m_pushChannel)
         m_pushChannel->configure(m_baseUrl, m_accessToken, m_accessExpiresAt,
                                  m_webhookId, m_ignoreSslErrors);

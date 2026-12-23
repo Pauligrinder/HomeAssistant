@@ -14,6 +14,7 @@
 #include <QStandardPaths>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QImageReader>
 #include <QBuffer>
@@ -25,6 +26,11 @@
 #include <QSslError>
 #include <QTimer>
 #include <QDesktopServices>
+#include <QGuiApplication>
+#include <QRegularExpression>
+#include <QScreen>
+#include <QPair>
+#include <QSet>
 #include <algorithm>
 
 namespace {
@@ -55,6 +61,40 @@ QString conditionEntityId(const QVariantMap &cond)
     if (entityId.isEmpty())
         entityId = cond.value(QStringLiteral("entity_id")).toString();
     return entityId;
+}
+
+// Width in CSS pixels, which is what Lovelace screen conditions compare with.
+double screenCssWidth()
+{
+    const QScreen *screen = QGuiApplication::primaryScreen();
+    if (!screen || screen->physicalDotsPerInch() <= 0)
+        return 0;
+    return screen->size().width() * 160.0 / screen->physicalDotsPerInch();
+}
+
+// Covers the width queries the Lovelace editor writes for phone, tablet and
+// desktop. Anything else counts as a match, so unknown queries hide nothing.
+bool mediaQueryMatches(const QString &query)
+{
+    const double width = screenCssWidth();
+    if (query.trimmed().isEmpty() || width <= 0)
+        return true;
+    static const QRegularExpression bound(
+                QStringLiteral("\\((min|max)-width:\\s*([0-9.]+)px\\)"));
+    const QStringList alternatives = query.split(QLatin1Char(','));
+    for (int i = 0; i < alternatives.size(); ++i) {
+        bool ok = true;
+        QRegularExpressionMatchIterator it = bound.globalMatch(alternatives.at(i));
+        while (it.hasNext()) {
+            const QRegularExpressionMatch match = it.next();
+            const double limit = match.captured(2).toDouble();
+            if (match.captured(1) == QLatin1String("min") ? width < limit : width > limit)
+                ok = false;
+        }
+        if (ok)
+            return true;
+    }
+    return false;
 }
 
 QString domainOfEntity(const QString &entityId)
@@ -481,6 +521,13 @@ QVariantMap generateMapStrategyView(const QVariantMap &strategy)
     return view;
 }
 
+bool isExpandableStrategyType(const QString &type)
+{
+    return type == QLatin1String("map")
+            || type == QLatin1String("areas")
+            || type == QLatin1String("home");
+}
+
 QVariantMap expandLovelaceStrategies(QVariantMap config)
 {
     QVariantMap mapStrategy;
@@ -496,6 +543,10 @@ QVariantMap expandLovelaceStrategies(QVariantMap config)
         config.remove(QStringLiteral("strategy"));
         return config;
     }
+    // home / areas strategies need registries; leave the strategy marker so
+    // applyConfig can fall through to the area-aware generated overview.
+    if (dashType == QLatin1String("home") || dashType == QLatin1String("areas"))
+        return config;
 
     QVariantList views = variantListOf(config.value(QStringLiteral("views")));
     bool changed = false;
@@ -535,12 +586,13 @@ bool configHasRenderableViews(const QVariant &result)
             const QVariantMap view = views.at(i).toMap();
             if (!variantListOf(view.value(QStringLiteral("cards"))).isEmpty()
                     || !variantListOf(view.value(QStringLiteral("sections"))).isEmpty()
-                    || strategyTypeOf(view) == QLatin1String("map"))
+                    || isExpandableStrategyType(strategyTypeOf(view)))
                 return true;
         }
     }
-    // Dashboard strategy (e.g. type: map) has no views until we expand it.
-    return strategyTypeOf(map) == QLatin1String("map");
+    // Dashboard strategy (e.g. type: map / home / areas) has no views until
+    // we expand it or generate an overview.
+    return isExpandableStrategyType(strategyTypeOf(map));
 }
 
 bool isConfigNotFound(const QVariantMap &error)
@@ -701,6 +753,7 @@ LovelaceCoordinator::LovelaceCoordinator(QObject *parent)
     , m_configLoaded(false)
     , m_configFallbackTried(false)
     , m_pendingGenerated(false)
+    , m_generatedConfig(false)
     , m_userIsAdmin(false)
     , m_statesRevision(0)
     , m_currentViewIndex(0)
@@ -1203,9 +1256,18 @@ void LovelaceCoordinator::stop()
     // Command ids do not survive a reconnect, so in-flight media resolves have
     // to be forgotten or their pictures would never be requested again.
     m_mediaSourceById.clear();
+    const QStringList abandonedOpens = m_mediaOpenById.values();
     m_mediaOpenById.clear();
+    for (const QString &path : abandonedOpens)
+        failMediaOpen(path);
+    const QStringList abandonedDownloads = m_mediaDownloadById.values();
+    m_mediaDownloadById.clear();
+    for (const QString &path : abandonedDownloads)
+        finishMediaDownload(path, QString());
     m_frigateStreamPathRequests.clear();
-    m_mediaOpenPending.clear();
+    const QStringList abandonedPending = m_mediaOpenPending.values();
+    for (const QString &path : abandonedPending)
+        failMediaOpen(path);
     m_mediaPending.clear();
     m_todoById.clear();
     m_todoRefreshById.clear();
@@ -1218,6 +1280,7 @@ void LovelaceCoordinator::stop()
     // again and freeze the UI for 20s+ while parsing the full dump.
     m_configFallbackTried = false;
     m_pendingGenerated = false;
+    m_generatedConfig = false;
     clearPendingConfirmation();
 }
 
@@ -1340,6 +1403,7 @@ void LovelaceCoordinator::subscribeAll()
         m_configLoaded = false;
         m_configFallbackTried = false;
         m_pendingGenerated = false;
+        m_generatedConfig = false;
         setReady(false);
         setBusy(true);
         requestUser();
@@ -1407,6 +1471,7 @@ void LovelaceCoordinator::requestConfig()
         setReady(false);
     m_configLoaded = false;
     m_pendingGenerated = false;
+    m_generatedConfig = false;
     setBusy(true);
     QJsonObject msg;
     msg.insert(QStringLiteral("type"), QStringLiteral("lovelace/config"));
@@ -1599,6 +1664,7 @@ void LovelaceCoordinator::onResultReceived(int id, bool success, const QVariant 
         const QString mime = map.value(QStringLiteral("mime_type")).toString();
         if (url.isEmpty()) {
             qWarning() << "Helmsman lovelace: open media source returned empty URL" << path;
+            failMediaOpen(path);
             return;
         }
         const QString absolute = resolveMedia(url);
@@ -1634,10 +1700,24 @@ void LovelaceCoordinator::onResultReceived(int id, bool success, const QVariant 
             qWarning() << "Helmsman lovelace: cannot resolve media source" << path
                        << error.value(QStringLiteral("message")).toString();
             m_mediaPending.remove(path);
-            m_mediaOpenPending.remove(path);
+            failMediaOpen(path);
             return;
         }
         getMedia(QUrl(resolveMedia(url)), path);
+        return;
+    }
+    if (m_mediaDownloadById.contains(id)) {
+        const QString path = m_mediaDownloadById.take(id);
+        const QString url = success
+                ? result.toMap().value(QStringLiteral("url")).toString()
+                : QString();
+        if (url.isEmpty()) {
+            qWarning() << "Helmsman lovelace: cannot resolve media for download" << path
+                       << error.value(QStringLiteral("message")).toString();
+            finishMediaDownload(path, QString());
+            return;
+        }
+        getMedia(QUrl(resolveMedia(url)), path, 0, QStringLiteral("mediaDownload"));
         return;
     }
     if (id == m_frontendUserDataId) {
@@ -1749,18 +1829,24 @@ void LovelaceCoordinator::onResultReceived(int id, bool success, const QVariant 
         m_areasId = 0;
         if (success)
             applyAreas(result);
+        if (m_generatedConfig || m_pendingGenerated)
+            applyGeneratedConfig();
         return;
     }
     if (id == m_entityRegistryId) {
         m_entityRegistryId = 0;
         if (success)
             applyEntityRegistry(result);
+        if (m_generatedConfig || m_pendingGenerated)
+            applyGeneratedConfig();
         return;
     }
     if (id == m_deviceRegistryId) {
         m_deviceRegistryId = 0;
         if (success)
             applyDeviceRegistry(result);
+        if (m_generatedConfig || m_pendingGenerated)
+            applyGeneratedConfig();
         return;
     }
     if (id == m_entityComponentIconsId) {
@@ -2069,6 +2155,7 @@ void LovelaceCoordinator::commitConfig(const QVariantMap &config)
         m_currentViewIndex = 0;
     m_configLoaded = true;
     m_pendingGenerated = false;
+    m_generatedConfig = false;
     m_configByPath.insert(m_currentUrlPath, m_currentConfig);
     m_viewsByPath.insert(m_currentUrlPath, m_views);
     rebuildConditionEntities();
@@ -2126,17 +2213,70 @@ void LovelaceCoordinator::applyGeneratedConfig()
     }
     m_pendingGenerated = false;
 
+    QVariantList cards;
+    QSet<QString> placed;
+
+    // Prefer HA's room layout when areas are available (matches the default
+    // Overview / home strategy the web UI shows new users).
+    if (!m_areas.isEmpty() && !m_entityRegistry.isEmpty()) {
+        QList<QPair<QString, QString> > areaOrder;
+        for (int i = 0; i < m_areas.size(); ++i) {
+            const QVariantMap area = m_areas.at(i).toMap();
+            const QString areaId = area.value(QStringLiteral("area_id")).toString().isEmpty()
+                    ? area.value(QStringLiteral("id")).toString()
+                    : area.value(QStringLiteral("area_id")).toString();
+            if (areaId.isEmpty())
+                continue;
+            const QString name = area.value(QStringLiteral("name")).toString();
+            areaOrder.append(qMakePair(areaId, name.isEmpty() ? areaId : name));
+        }
+        std::sort(areaOrder.begin(), areaOrder.end(),
+                  [](const QPair<QString, QString> &a, const QPair<QString, QString> &b) {
+            return a.second.localeAwareCompare(b.second) < 0;
+        });
+
+        for (int i = 0; i < areaOrder.size(); ++i) {
+            const QString areaId = areaOrder.at(i).first;
+            QVariantList entities = areaEntities(areaId);
+            QStringList ids;
+            for (int e = 0; e < entities.size(); ++e) {
+                const QString entityId = entities.at(e).toString();
+                const QString domain = domainOfEntity(entityId);
+                if (domain.isEmpty() || skipGeneratedDomain(domain))
+                    continue;
+                if (placed.contains(entityId))
+                    continue;
+                ids.append(entityId);
+            }
+            if (ids.isEmpty())
+                continue;
+            std::sort(ids.begin(), ids.end());
+            QVariantMap heading;
+            heading.insert(QStringLiteral("type"), QStringLiteral("heading"));
+            heading.insert(QStringLiteral("heading"), areaOrder.at(i).second);
+            cards.append(heading);
+            for (int e = 0; e < ids.size(); ++e) {
+                placed.insert(ids.at(e));
+                QVariantMap tile;
+                tile.insert(QStringLiteral("type"), QStringLiteral("tile"));
+                tile.insert(QStringLiteral("entity"), ids.at(e));
+                cards.append(tile);
+            }
+        }
+    }
+
     QHash<QString, QStringList> byDomain;
     QHash<QString, QVariantMap>::const_iterator it = m_entities.constBegin();
     for (; it != m_entities.constEnd(); ++it) {
         const QString entityId = it.key();
+        if (placed.contains(entityId))
+            continue;
         const QString domain = domainOfEntity(entityId);
         if (domain.isEmpty() || skipGeneratedDomain(domain))
             continue;
         byDomain[domain].append(entityId);
     }
 
-    QVariantList cards;
     QStringList remaining = byDomain.keys();
     const QStringList order = generatedDomainOrder();
     for (int i = 0; i < order.size(); ++i) {
@@ -2148,7 +2288,9 @@ void LovelaceCoordinator::applyGeneratedConfig()
         std::sort(ids.begin(), ids.end());
         QVariantMap heading;
         heading.insert(QStringLiteral("type"), QStringLiteral("heading"));
-        heading.insert(QStringLiteral("heading"), headingForDomain(domain));
+        heading.insert(QStringLiteral("heading"),
+                       placed.isEmpty() ? headingForDomain(domain)
+                                        : (QStringLiteral("Other · ") + headingForDomain(domain)));
         cards.append(heading);
         for (int e = 0; e < ids.size(); ++e) {
             QVariantMap tile;
@@ -2166,7 +2308,9 @@ void LovelaceCoordinator::applyGeneratedConfig()
         std::sort(ids.begin(), ids.end());
         QVariantMap heading;
         heading.insert(QStringLiteral("type"), QStringLiteral("heading"));
-        heading.insert(QStringLiteral("heading"), headingForDomain(domain));
+        heading.insert(QStringLiteral("heading"),
+                       placed.isEmpty() ? headingForDomain(domain)
+                                        : (QStringLiteral("Other · ") + headingForDomain(domain)));
         cards.append(heading);
         for (int e = 0; e < ids.size(); ++e) {
             QVariantMap tile;
@@ -2195,6 +2339,7 @@ void LovelaceCoordinator::applyGeneratedConfig()
 
     setError(QString());
     commitConfig(config);
+    m_generatedConfig = true;
     setBusy(false);
 }
 
@@ -2255,8 +2400,12 @@ void LovelaceCoordinator::collectConditionEntities(const QVariant &value)
     const QString type = map.value(QStringLiteral("type")).toString();
     if (type == QLatin1String("entity-filter"))
         m_needsBroadStateBump = true;
-    if (map.contains(QStringLiteral("visibility")))
+    if (map.contains(QStringLiteral("visibility"))) {
         collectEntitiesFromConditions(map.value(QStringLiteral("visibility")));
+        const QString owner = map.value(QStringLiteral("entity")).toString();
+        if (!owner.isEmpty())
+            m_conditionEntities.insert(owner);
+    }
     if (type == QLatin1String("conditional")
             || map.contains(QStringLiteral("conditions")))
         collectEntitiesFromConditions(map.value(QStringLiteral("conditions")));
@@ -2701,7 +2850,8 @@ bool LovelaceCoordinator::entityEntryVisible(const QVariant &entry) const
     }
 
     if (map.contains(QStringLiteral("visibility"))
-            && !isVisible(map.value(QStringLiteral("visibility"))))
+            && !evalConditions(variantListOf(map.value(QStringLiteral("visibility"))), true,
+                               map.value(QStringLiteral("entity")).toString()))
         return false;
 
     // Entity rows may carry conditions without wrapping as type: conditional.
@@ -3192,7 +3342,8 @@ bool LovelaceCoordinator::isVisible(const QVariant &visibility) const
 bool LovelaceCoordinator::cardVisible(const QVariantMap &card) const
 {
     if (card.contains(QStringLiteral("visibility"))
-            && !isVisible(card.value(QStringLiteral("visibility"))))
+            && !evalConditions(variantListOf(card.value(QStringLiteral("visibility"))), true,
+                               card.value(QStringLiteral("entity")).toString()))
         return false;
     const QString type = card.value(QStringLiteral("type")).toString();
     if (type == QLatin1String("conditional")
@@ -3204,7 +3355,8 @@ bool LovelaceCoordinator::cardVisible(const QVariantMap &card) const
     return true;
 }
 
-bool LovelaceCoordinator::evalConditions(const QVariantList &conditions, bool matchAll) const
+bool LovelaceCoordinator::evalConditions(const QVariantList &conditions, bool matchAll,
+                                         const QString &ownerEntityId) const
 {
     if (conditions.isEmpty())
         return true;
@@ -3215,7 +3367,7 @@ bool LovelaceCoordinator::evalConditions(const QVariantList &conditions, bool ma
             condition.insert(QStringLiteral("entity"), conditions.at(i).toString());
             condition.insert(QStringLiteral("state"), QStringLiteral("on"));
         }
-        const bool ok = evalCondition(condition);
+        const bool ok = evalCondition(condition, ownerEntityId);
         if (matchAll && !ok)
             return false;
         if (!matchAll && ok)
@@ -3225,18 +3377,22 @@ bool LovelaceCoordinator::evalConditions(const QVariantList &conditions, bool ma
     return matchAll ? true : any;
 }
 
-bool LovelaceCoordinator::evalCondition(const QVariantMap &condition) const
+bool LovelaceCoordinator::evalCondition(const QVariantMap &condition,
+                                        const QString &ownerEntityId) const
 {
     QString type = condition.value(QStringLiteral("condition")).toString();
     if (type.isEmpty())
         type = condition.value(QStringLiteral("type")).toString();
 
     if (type == QLatin1String("and"))
-        return evalConditions(variantListOf(condition.value(QStringLiteral("conditions"))), true);
+        return evalConditions(variantListOf(condition.value(QStringLiteral("conditions"))), true,
+                              ownerEntityId);
     if (type == QLatin1String("or"))
-        return evalConditions(variantListOf(condition.value(QStringLiteral("conditions"))), false);
+        return evalConditions(variantListOf(condition.value(QStringLiteral("conditions"))), false,
+                              ownerEntityId);
     if (type == QLatin1String("not"))
-        return !evalConditions(variantListOf(condition.value(QStringLiteral("conditions"))), true);
+        return !evalConditions(variantListOf(condition.value(QStringLiteral("conditions"))), true,
+                               ownerEntityId);
 
     if (type == QLatin1String("user")) {
         const QStringList users = stringListOf(condition.value(QStringLiteral("users")));
@@ -3244,10 +3400,12 @@ bool LovelaceCoordinator::evalCondition(const QVariantMap &condition) const
     }
 
     if (type == QLatin1String("screen"))
-        return true;
+        return mediaQueryMatches(condition.value(QStringLiteral("media_query")).toString());
 
     if (type == QLatin1String("numeric_state")) {
-        const QString entityId = conditionEntityId(condition);
+        QString entityId = conditionEntityId(condition);
+        if (entityId.isEmpty())
+            entityId = ownerEntityId;
         bool ok = false;
         const double value = entityState(entityId).toDouble(&ok);
         if (!ok)
@@ -3262,7 +3420,9 @@ bool LovelaceCoordinator::evalCondition(const QVariantMap &condition) const
     }
 
     if (type == QLatin1String("state") || type.isEmpty()) {
-        const QString entityId = conditionEntityId(condition);
+        QString entityId = conditionEntityId(condition);
+        if (entityId.isEmpty())
+            entityId = ownerEntityId;
         if (entityId.isEmpty())
             return true;
         const QString state = entityState(entityId);
@@ -3454,7 +3614,13 @@ void LovelaceCoordinator::performAction(const QVariantMap &action, const QString
         QVariantMap data = action.value(QStringLiteral("service_data")).toMap();
         if (data.isEmpty())
             data = action.value(QStringLiteral("data")).toMap();
-        callService(domain, service, data, entityId);
+        // Areas, devices, labels and entity lists all live in target. Like the
+        // web UI, do not add the card's own entity to an explicit action.
+        QVariantMap target = action.value(QStringLiteral("target")).toMap();
+        const QString named = action.value(QStringLiteral("entity")).toString();
+        if (target.isEmpty() && !named.isEmpty() && !data.contains(QStringLiteral("entity_id")))
+            target.insert(QStringLiteral("entity_id"), named);
+        callServiceForTarget(domain, service, data, target);
         return;
     }
     if (type == QLatin1String("assist")) {
@@ -3519,6 +3685,34 @@ void LovelaceCoordinator::callService(const QString &domain,
     if (!id)
         return;
     beginOptimistic(id, service, serviceData, serviceEntityIds(serviceData, entityId));
+}
+
+void LovelaceCoordinator::callServiceForTarget(const QString &domain,
+                                               const QString &service,
+                                               const QVariantMap &data,
+                                               const QVariantMap &target)
+{
+    if (!m_socket || domain.isEmpty() || service.isEmpty())
+        return;
+    QJsonObject msg;
+    msg.insert(QStringLiteral("type"), QStringLiteral("call_service"));
+    msg.insert(QStringLiteral("domain"), domain);
+    msg.insert(QStringLiteral("service"), service);
+    if (!data.isEmpty())
+        msg.insert(QStringLiteral("service_data"), QJsonObject::fromVariantMap(data));
+    if (!target.isEmpty())
+        msg.insert(QStringLiteral("target"), QJsonObject::fromVariantMap(target));
+    const int id = m_socket->sendCommand(msg);
+    if (!id)
+        return;
+    QStringList ids = stringListOf(target.value(QStringLiteral("entity_id")));
+    if (ids.isEmpty())
+        ids = stringListOf(data.value(QStringLiteral("entity_id")));
+    // script.my_script is called as a service of its own.
+    const QString direct = domain + QLatin1Char('.') + service;
+    if (ids.isEmpty() && m_entities.contains(direct))
+        ids.append(direct);
+    beginOptimistic(id, service, data, ids);
 }
 
 QStringList LovelaceCoordinator::serviceEntityIds(const QVariantMap &data, const QString &entityId) const
@@ -3678,6 +3872,18 @@ QVariantMap LovelaceCoordinator::optimisticEntity(const QString &entityId,
     }
     if (data.contains(QStringLiteral("tilt_position")))
         setAttr(QStringLiteral("current_tilt_position"), data.value(QStringLiteral("tilt_position")));
+
+    // Attributes whose service field has the same name.
+    static const char *const kSameName[] = {
+        "effect", "target_temp_low", "target_temp_high", "swing_horizontal_mode",
+        "source", "sound_mode", "is_volume_muted", "shuffle", "repeat",
+        "oscillating", "direction", "fan_speed", "mode", "operation_mode", "away_mode"
+    };
+    for (size_t i = 0; i < sizeof(kSameName) / sizeof(kSameName[0]); ++i) {
+        const QString key = QLatin1String(kSameName[i]);
+        if (data.contains(key) && attrs.contains(key))
+            setAttr(key, data.value(key));
+    }
 
     if (!changed)
         return QVariantMap();
@@ -4407,8 +4613,12 @@ void LovelaceCoordinator::browseMediaSource(const QString &mediaContentId)
 
 void LovelaceCoordinator::openBrowsableMedia(const QString &mediaContentId)
 {
-    if (!m_socket || mediaContentId.isEmpty())
+    if (mediaContentId.isEmpty())
         return;
+    if (!m_socket) {
+        failMediaOpen(mediaContentId);
+        return;
+    }
     if (!mediaContentId.startsWith(QLatin1String("media-source://"))) {
         // Already a path/URL the client can fetch or hand to the system.
         const QString absolute = resolveMedia(mediaContentId);
@@ -4433,6 +4643,98 @@ void LovelaceCoordinator::openBrowsableMedia(const QString &mediaContentId)
     const int id = m_socket->sendCommand(msg);
     if (id)
         m_mediaOpenById.insert(id, mediaContentId);
+    else
+        failMediaOpen(mediaContentId);
+}
+
+void LovelaceCoordinator::failMediaOpen(const QString &path)
+{
+    m_mediaOpenPending.remove(path);
+    emit mediaOpenReady(path, QString(), QString());
+}
+
+void LovelaceCoordinator::downloadMediaToDevice(const QString &mediaContentId,
+                                                const QString &title)
+{
+    if (mediaContentId.isEmpty() || m_mediaDownloadTitles.contains(mediaContentId))
+        return;
+    m_mediaDownloadTitles.insert(mediaContentId, title);
+    if (!mediaContentId.startsWith(QLatin1String("media-source://"))) {
+        getMedia(QUrl(resolveMedia(mediaContentId)), mediaContentId, 0,
+                 QStringLiteral("mediaDownload"));
+        return;
+    }
+    QJsonObject msg;
+    msg.insert(QStringLiteral("type"), QStringLiteral("media_source/resolve_media"));
+    msg.insert(QStringLiteral("media_content_id"), mediaContentId);
+    const int id = m_socket ? m_socket->sendCommand(msg) : 0;
+    if (id)
+        m_mediaDownloadById.insert(id, mediaContentId);
+    else
+        finishMediaDownload(mediaContentId, QString());
+}
+
+void LovelaceCoordinator::finishMediaDownload(const QString &mediaContentId,
+                                              const QString &savedPath)
+{
+    m_mediaDownloadTitles.remove(mediaContentId);
+    emit mediaDownloadFinished(mediaContentId, savedPath);
+}
+
+QString LovelaceCoordinator::saveMediaToPictures(const QByteArray &data, const QString &title,
+                                                 const QByteArray &contentType) const
+{
+    const QString root = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    if (data.isEmpty() || root.isEmpty())
+        return QString();
+    const QDir dir(root + QStringLiteral("/Helmsman"));
+    if (!dir.mkpath(QStringLiteral(".")))
+        return QString();
+
+    QString base = title.trimmed();
+    base.replace(QRegularExpression(QStringLiteral("[/\\\\:]")), QStringLiteral("_"));
+    while (base.startsWith(QLatin1Char('.')))
+        base.remove(0, 1);
+
+    // Titles usually are file names. Anything after a dot that is not an image
+    // type ("Front door 12.30") belongs to the name.
+    static const QStringList known = QStringList()
+            << QStringLiteral("jpg") << QStringLiteral("jpeg") << QStringLiteral("png")
+            << QStringLiteral("gif") << QStringLiteral("webp") << QStringLiteral("bmp")
+            << QStringLiteral("svg") << QStringLiteral("heic") << QStringLiteral("avif");
+    QString ext = QFileInfo(base).suffix();
+    if (known.contains(ext.toLower())) {
+        base.chop(ext.size() + 1);
+    } else if (contentType.contains("png") || data.startsWith("\x89PNG")) {
+        ext = QStringLiteral("png");
+    } else if (contentType.contains("gif") || data.startsWith("GIF8")) {
+        ext = QStringLiteral("gif");
+    } else if (contentType.contains("webp")) {
+        ext = QStringLiteral("webp");
+    } else if (contentType.contains("svg")) {
+        ext = QStringLiteral("svg");
+    } else if (contentType.contains("bmp")) {
+        ext = QStringLiteral("bmp");
+    } else {
+        ext = QStringLiteral("jpg");
+    }
+    if (base.isEmpty())
+        base = QStringLiteral("image");
+
+    QString path = dir.filePath(base + QLatin1Char('.') + ext);
+    for (int n = 1; QFileInfo::exists(path); ++n)
+        path = dir.filePath(base + QStringLiteral(" (") + QString::number(n)
+                            + QStringLiteral(").") + ext);
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly))
+        return QString();
+    const bool written = file.write(data) == data.size() && file.flush();
+    file.close();
+    if (!written) {
+        file.remove();
+        return QString();
+    }
+    return path;
 }
 
 void LovelaceCoordinator::playMedia(const QString &entityId,
@@ -4503,10 +4805,14 @@ void LovelaceCoordinator::getJson(const QString &path, const QString &kind, cons
             this, SLOT(onSslErrors(QList<QSslError>)));
 }
 
-void LovelaceCoordinator::getMedia(const QUrl &url, const QString &tag, int redirects)
+void LovelaceCoordinator::getMedia(const QUrl &url, const QString &tag, int redirects,
+                                   const QString &kind)
 {
-    if (!url.isValid() || tag.isEmpty())
+    if (!url.isValid() || tag.isEmpty()) {
+        if (kind == QLatin1String("mediaDownload"))
+            finishMediaDownload(tag, QString());
         return;
+    }
 
     QNetworkRequest request(url);
     request.setRawHeader("Accept", "image/*,*/*;q=0.8");
@@ -4527,7 +4833,7 @@ void LovelaceCoordinator::getMedia(const QUrl &url, const QString &tag, int redi
         request.setRawHeader("Authorization", QByteArray("Bearer ") + m_accessToken.toUtf8());
 
     QNetworkReply *reply = m_nam->get(request);
-    reply->setProperty("kind", QStringLiteral("media"));
+    reply->setProperty("kind", kind);
     reply->setProperty("tag", tag);
     reply->setProperty("redirects", redirects);
     connect(reply, SIGNAL(finished()), this, SLOT(onReplyFinished()));
@@ -4600,8 +4906,32 @@ void LovelaceCoordinator::onReplyFinished()
     const QByteArray data = reply->readAll();
     if (reply->error() != QNetworkReply::NoError) {
         qWarning() << "Helmsman lovelace:" << kind << "failed" << reply->errorString();
-        if (kind == QLatin1String("media"))
+        if (kind == QLatin1String("media")) {
             m_mediaPending.remove(tag);
+            if (m_mediaOpenPending.contains(tag))
+                failMediaOpen(tag);
+        } else if (kind == QLatin1String("mediaDownload")) {
+            finishMediaDownload(tag, QString());
+        }
+        return;
+    }
+    if (kind == QLatin1String("mediaDownload")) {
+        const QUrl redirect = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
+        const int redirects = reply->property("redirects").toInt();
+        if (redirect.isValid() && redirects < 5) {
+            getMedia(reply->url().resolved(redirect), tag, redirects + 1, kind);
+            return;
+        }
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        QString saved;
+        if (status == 0 || (status >= 200 && status < 300)) {
+            saved = saveMediaToPictures(
+                        data, m_mediaDownloadTitles.value(tag),
+                        reply->header(QNetworkRequest::ContentTypeHeader).toByteArray().toLower());
+        }
+        if (saved.isEmpty())
+            qWarning() << "Helmsman lovelace: could not save media, HTTP" << status << tag;
+        finishMediaDownload(tag, saved);
         return;
     }
     if (kind == QLatin1String("media")) {
@@ -4611,6 +4941,8 @@ void LovelaceCoordinator::onReplyFinished()
             if (redirects >= 5) {
                 qWarning() << "Helmsman lovelace: media redirect limit reached for" << tag;
                 m_mediaPending.remove(tag);
+                if (m_mediaOpenPending.contains(tag))
+                    failMediaOpen(tag);
                 return;
             }
             // Still pending: the follow-up request carries the same tag.
@@ -4623,7 +4955,8 @@ void LovelaceCoordinator::onReplyFinished()
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         if (status != 0 && (status < 200 || status >= 300)) {
             qWarning() << "Helmsman lovelace: media HTTP" << status << "for" << tag;
-            m_mediaOpenPending.remove(tag);
+            if (m_mediaOpenPending.contains(tag))
+                failMediaOpen(tag);
             return;
         }
 
@@ -4712,14 +5045,16 @@ void LovelaceCoordinator::onReplyFinished()
             qWarning() << "Helmsman lovelace: invalid image response for" << tag
                        << "content-type=" << reply->header(QNetworkRequest::ContentTypeHeader).toString()
                        << "bytes=" << data.size();
-            m_mediaOpenPending.remove(tag);
+            if (m_mediaOpenPending.contains(tag))
+                failMediaOpen(tag);
             return;
         }
 
         const QString filePath = mediaCachePath(tag);
         if (!image.save(filePath, "PNG")) {
             qWarning() << "Helmsman lovelace: failed to cache image for" << tag;
-            m_mediaOpenPending.remove(tag);
+            if (m_mediaOpenPending.contains(tag))
+                failMediaOpen(tag);
             return;
         }
         const QString url = QStringLiteral("file://") + filePath;

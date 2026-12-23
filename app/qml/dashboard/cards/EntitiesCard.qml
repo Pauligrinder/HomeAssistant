@@ -127,7 +127,13 @@ CardChrome {
             }
             readonly property bool showRunText: row.isScript
                     && rowType === "entity" && row.entityId.length > 0
+            // Covers and valves get up, stop and down like in the web UI.
+            readonly property bool isCover: rowType === "entity" && (row.entityDomain === "cover"
+                                                                     || row.entityDomain === "valve")
+            readonly property int coverFeatures: (row.isCover && dashboard && root.rev >= 0)
+                    ? (Number(dashboard.attribute(row.entityId, "supported_features")) || 0) : 0
             readonly property bool showToggle: row.toggleable && !row.isScript && !row.isButton
+                                               && !row.isCover
             readonly property bool showState: rowType === "entity" && row.entityId.length > 0
                     && !row.toggleable && !row.isScript && !row.isButton && !row.isSelect
 
@@ -185,7 +191,7 @@ CardChrome {
                 visible: rowType === "section"
                 anchors.verticalCenter: parent.verticalCenter
                 width: parent.width
-                text: entry.label || entry.name || ""
+                text: entry.label || (typeof entry.name === "string" ? entry.name : "")
                 color: Theme.secondaryHighlightColor
                 font.pixelSize: Theme.fontSizeExtraSmall
                 font.bold: true
@@ -260,8 +266,8 @@ CardChrome {
                                     - trailingBox.width
                                     - (trailingBox.width > 0 ? Theme.paddingSmall : 0))
                     text: {
-                        if (entry.name)
-                            return entry.name
+                        if (entry.name && root.rev >= 0)
+                            return root.labelFor(row.entityId, entry.name)
                         if (rowType === "weblink")
                             return entry.url || "Link"
                         if (dashboard && row.entityId.length && root.rev >= 0)
@@ -284,6 +290,8 @@ CardChrome {
                             return actionButton.width
                         if (toggle.visible)
                             return toggle.width
+                        if (coverRow.visible)
+                            return coverRow.width
                         if (stateLabel.visible)
                             return Math.min(stateLabel.implicitWidth, row.width * 0.45)
                         return 0
@@ -360,6 +368,42 @@ CardChrome {
                         font.pixelSize: Theme.fontSizeExtraSmall
                         color: Theme.secondaryColor
                         truncationMode: TruncationMode.Fade
+                    }
+
+                    Row {
+                        id: coverRow
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.right: parent.right
+                        visible: row.isCover
+                        spacing: Theme.paddingSmall
+
+                        RoundIconButton {
+                            mdiIcons: root.mdiIcons
+                            size: Theme.iconSizeMedium
+                            visible: (row.coverFeatures & 1) !== 0 || row.coverFeatures === 0
+                            iconName: "mdi:arrow-up"
+                            onClicked: dashboard.callService(row.entityDomain,
+                                                             "open_" + row.entityDomain,
+                                                             {}, row.entityId)
+                        }
+                        RoundIconButton {
+                            mdiIcons: root.mdiIcons
+                            size: Theme.iconSizeMedium
+                            visible: (row.coverFeatures & 8) !== 0
+                            iconName: "mdi:stop"
+                            onClicked: dashboard.callService(row.entityDomain,
+                                                             "stop_" + row.entityDomain,
+                                                             {}, row.entityId)
+                        }
+                        RoundIconButton {
+                            mdiIcons: root.mdiIcons
+                            size: Theme.iconSizeMedium
+                            visible: (row.coverFeatures & 2) !== 0 || row.coverFeatures === 0
+                            iconName: "mdi:arrow-down"
+                            onClicked: dashboard.callService(row.entityDomain,
+                                                             "close_" + row.entityDomain,
+                                                             {}, row.entityId)
+                        }
                     }
 
                     Switch {

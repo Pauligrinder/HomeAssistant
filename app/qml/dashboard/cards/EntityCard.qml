@@ -14,8 +14,7 @@ CardChrome {
 
         Label {
             width: parent.width
-            text: (card && card.name) ? card.name
-                  : ((dashboard && root.rev >= 0) ? dashboard.friendlyName(root.entityId) : root.entityId)
+            text: root.rev >= 0 ? root.configName(root.entityId, "") : root.entityId
             color: Theme.secondaryColor
             font.pixelSize: Theme.fontSizeExtraSmall
             truncationMode: TruncationMode.Fade

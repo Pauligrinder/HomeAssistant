@@ -9,8 +9,7 @@ CardChrome {
 
     Label {
         width: parent.width
-        text: (card && card.name) ? card.name
-              : ((dashboard && root.rev >= 0) ? dashboard.friendlyName(entityId) : entityId)
+        text: root.rev >= 0 ? root.configName(entityId, "") : entityId
         color: Theme.secondaryColor
         font.pixelSize: Theme.fontSizeExtraSmall
     }

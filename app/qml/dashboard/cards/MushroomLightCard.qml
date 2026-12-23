@@ -54,9 +54,7 @@ CardChrome {
         Label {
             anchors.verticalCenter: parent.verticalCenter
             width: parent.width - Theme.iconSizeMedium - Theme.paddingMedium
-            text: (card && card.name) ? String(card.name)
-                  : ((dashboard && root.rev >= 0)
-                     ? root.configName(root.entityId, "") : root.entityId)
+            text: root.rev >= 0 ? root.configName(root.entityId, "") : root.entityId
             truncationMode: TruncationMode.Fade
             color: Theme.primaryColor
         }

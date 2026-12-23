@@ -59,7 +59,7 @@ CardChrome {
             if (typeof entry === "string")
                 continue
             if (entry && entry.entity === entityId && entry.name)
-                return String(entry.name)
+                return root.labelFor(entityId, entry.name)
         }
         return ""
     }

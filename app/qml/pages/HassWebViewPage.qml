@@ -17,8 +17,11 @@ Page {
     property bool bridgeInstalled: false
     property bool dashboardReady: false
     property bool webViewFailed: false
+    property bool sessionPrepareTimedOut: false
     property bool readyCheckRunning: false
     property int readyCheckAttempts: 0
+    property int injectAttempts: 0
+    property int authLoopCount: 0
     property bool resumeProbeRunning: false
     property int resumeDeadCount: 0
     property double lastBackgroundedAt: 0
@@ -94,6 +97,8 @@ Page {
     property string loadStatusText: {
         if (page.webViewFailed)
             return i18n.translation("browser_engine_failed_to_load")
+        if (page.sessionPrepareTimedOut)
+            return i18n.translation("session_prepare_failed")
         if (page.skipFrontendChrome)
             return i18n.translation("loading")
         if (!page.tokensInjected)
@@ -104,6 +109,10 @@ Page {
             return loadingLabel + " " + dashboardView.loadProgress + "%"
         return loadingLabel
     }
+    readonly property bool showLoadEscape: page.isHome
+            && !page.dashboardReady
+            && (page.webViewFailed || page.sessionPrepareTimedOut
+                || (!page.skipFrontendChrome && !page.tokensInjected))
     // Leave the Silica edge-swipe free while the frontend can go back on its
     // own (settings subpages, add-on history). Pop the page only at the URL
     // this webview was opened with.
@@ -297,16 +306,37 @@ Page {
             dashboardView.url = page.dashboardUrl
     }
 
+    function returnToNativeDashboard() {
+        if (hassClient)
+            hassClient.nativeDashboardEnabled = true
+    }
+
+    function markSessionPrepareFailed() {
+        if (page.dashboardReady || page.webViewFailed)
+            return
+        page.sessionPrepareTimedOut = true
+        page.tokensInjected = false
+        injectRetryTimer.stop()
+        sessionPrepareTimer.stop()
+        console.log("Helmsman: preparing session timed out")
+    }
+
     function resetDashboardState() {
         page.dashboardReady = false
         page.tokensInjected = false
         page.bridgeInstalled = false
+        page.webViewFailed = false
+        page.sessionPrepareTimedOut = false
         page.readyCheckRunning = false
         page.readyCheckAttempts = 0
+        page.injectAttempts = 0
+        page.authLoopCount = 0
         page.authHops = 0
         page.resumeProbeRunning = false
         page.resumeDeadCount = 0
         page.frontendSuspended = false
+        injectRetryTimer.stop()
+        sessionPrepareTimer.stop()
         resumeProbeTimer.stop()
         resumeProbeStartTimer.stop()
         backgroundSuspendTimer.stop()
@@ -1116,6 +1146,9 @@ Page {
                         page.updateLoadingThemeFromWebView()
                         if (!page.tokensInjected) {
                             page.tokensInjected = true
+                            page.injectAttempts = 0
+                            page.sessionPrepareTimedOut = false
+                            sessionPrepareTimer.stop()
                             if (dashboardView && page.isHassFrontendUrl(dashboardView.url))
                                 page.beginReadyCheck()
                             else
@@ -1418,6 +1451,12 @@ Page {
             if (page.tokensInjected
                     && (value.indexOf("/auth/authorize") >= 0
                         || value.indexOf("/auth/login_flow") >= 0)) {
+                page.authLoopCount += 1
+                if (page.authLoopCount >= 3) {
+                    console.log("Helmsman: frontend auth loop — giving up on session prepare")
+                    page.markSessionPrepareFailed()
+                    return
+                }
                 page.dashboardReady = false
                 page.readyCheckRunning = false
                 readyCheckTimer.stop()
@@ -1493,10 +1532,34 @@ Page {
         interval: 500
         repeat: true
         running: !page.skipFrontendChrome
+                 && !page.sessionPrepareTimedOut
+                 && !page.webViewFailed
                  && !!(dashboardView && dashboardView.loaded
                        && hassClient && hassClient.loggedIn
                        && !page.tokensInjected)
-        onTriggered: page.injectSessionAndBridge()
+        onTriggered: {
+            page.injectAttempts += 1
+            if (page.injectAttempts >= 40) {
+                page.markSessionPrepareFailed()
+                return
+            }
+            page.injectSessionAndBridge()
+        }
+    }
+
+    // Escape hatch when SSO / OpenID leaves the webview stuck on preparing.
+    Timer {
+        id: sessionPrepareTimer
+        interval: 25000
+        repeat: false
+        running: page.isHome
+                 && !page.skipFrontendChrome
+                 && !page.dashboardReady
+                 && !page.sessionPrepareTimedOut
+                 && !page.webViewFailed
+                 && !!(hassClient && hassClient.loggedIn)
+                 && !page.tokensInjected
+        onTriggered: page.markSessionPrepareFailed()
     }
 
     Timer {
@@ -1649,7 +1712,9 @@ Page {
 
             BusyIndicator {
                 anchors.horizontalCenter: parent.horizontalCenter
-                running: loadingOverlay.visible && !page.webViewFailed
+                running: loadingOverlay.visible
+                         && !page.webViewFailed
+                         && !page.sessionPrepareTimedOut
                 size: BusyIndicatorSize.Large
             }
 
@@ -1665,7 +1730,14 @@ Page {
 
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
-                visible: page.webViewFailed
+                visible: page.showLoadEscape
+                text: i18n.translation("return_to_the_native_dashboard")
+                onClicked: page.returnToNativeDashboard()
+            }
+
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: page.showLoadEscape || page.webViewFailed
                 text: i18n.translation("open_settings")
                 onClicked: page.openSettings()
             }

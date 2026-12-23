@@ -36,7 +36,7 @@ CardChrome {
         if (card.title !== undefined && card.title !== null && String(card.title).length)
             return String(card.title)
         if (card.name !== undefined && card.name !== null && String(card.name).length)
-            return String(card.name)
+            return root.labelFor(root.cameraEntity, card.name)
         return ""
     }
     readonly property int maxSourcePx: Math.round(640 * Math.max(1, Theme.pixelRatio))

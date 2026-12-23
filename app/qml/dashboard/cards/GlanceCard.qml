@@ -127,8 +127,8 @@ CardChrome {
                         wrapMode: Text.NoWrap
                         font.pixelSize: Theme.fontSizeTiny
                         color: Theme.secondaryColor
-                        text: (modelData && modelData.name) ? modelData.name
-                              : ((dashboard && root.rev >= 0) ? dashboard.friendlyName(entityId) : entityId)
+                        text: root.rev >= 0
+                              ? root.labelFor(entityId, modelData ? modelData.name : undefined) : entityId
                     }
 
                     Item {

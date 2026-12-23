@@ -57,15 +57,39 @@ Item {
             width: parent ? parent.width : 0
             height: topPad + Theme.itemSizeSmall
 
+            readonly property real stripWidth: Math.max(0, width - sideInset
+                                                        - Theme.horizontalPageMargin)
+            // Tabs keep their own width and sit in the middle when all of them
+            // fit. Otherwise they share the strip in equal slots.
+            property real naturalWidth: 0
+            readonly property bool compact: naturalWidth > 0 && naturalWidth <= stripWidth
+            function measure() {
+                var sum = 0
+                for (var i = 0; i < tabRepeater.count; ++i) {
+                    var tab = tabRepeater.itemAt(i)
+                    if (!tab)
+                        return
+                    sum += tab.naturalWidth
+                }
+                headerBar.naturalWidth = sum
+            }
+
             Row {
                 id: tabRow
                 y: headerBar.topPad
-                x: headerBar.sideInset
-                width: Math.max(0, parent.width - x - Theme.horizontalPageMargin)
+                x: headerBar.compact
+                   ? Math.max(headerBar.sideInset,
+                              Math.min(Math.round((parent.width - width) / 2),
+                                       parent.width - Theme.horizontalPageMargin - width))
+                   : headerBar.sideInset
+                width: headerBar.compact ? headerBar.naturalWidth : headerBar.stripWidth
                 height: Theme.itemSizeSmall
 
                 Repeater {
+                    id: tabRepeater
                     model: view.model
+                    onItemAdded: headerBar.measure()
+                    onItemRemoved: headerBar.measure()
                     delegate: Item {
                         id: tabButton
                         property var entry: modelData
@@ -78,9 +102,19 @@ Item {
                         readonly property bool showTitle: !showIcon || iconAndTitle
                         readonly property int slotCount: Math.max(1, tabs.tabCount)
                         readonly property int slotWidth: Math.floor(tabRow.width / slotCount)
-                        width: index === slotCount - 1
-                               ? (tabRow.width - slotWidth * (slotCount - 1))
-                               : slotWidth
+                        // Taken from the text itself, not from the clipped label.
+                        readonly property real naturalWidth: Math.ceil(
+                                (showIcon ? Theme.iconSizeSmall : 0)
+                                + (showTitle ? tabLabel.implicitWidth : 0)
+                                + (showIcon && showTitle ? Theme.paddingSmall : 0)
+                                + 2 * Theme.paddingLarge)
+                        onNaturalWidthChanged: headerBar.measure()
+                        Component.onCompleted: headerBar.measure()
+                        width: headerBar.compact
+                               ? naturalWidth
+                               : (index === slotCount - 1
+                                  ? (tabRow.width - slotWidth * (slotCount - 1))
+                                  : slotWidth)
                         height: Theme.itemSizeSmall
 
                         Row {
@@ -98,6 +132,7 @@ Item {
                                 iconColor: selected ? Theme.highlightColor : Theme.secondaryColor
                             }
                             Label {
+                                id: tabLabel
                                 visible: showTitle
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: Math.min(implicitWidth, Math.max(0, tabButton.width

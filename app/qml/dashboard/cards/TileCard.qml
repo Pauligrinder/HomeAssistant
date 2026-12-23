@@ -25,8 +25,7 @@ CardChrome {
         return root.features
     }
     readonly property bool hideState: !!(card && card.hide_state)
-    readonly property string titleText: (card && card.name) ? card.name
-                      : ((dashboard && root.rev >= 0) ? dashboard.friendlyName(root.entityId) : root.entityId)
+    readonly property string titleText: root.rev >= 0 ? root.configName(root.entityId, "") : root.entityId
     readonly property string stateText: (dashboard && root.rev >= 0) ? dashboard.formatState(root.entityId) : ""
     readonly property bool isScript: root.entityId.indexOf("script.") === 0
     // Scene state is a last-triggered timestamp; HA tiles leave it blank.
@@ -53,16 +52,25 @@ CardChrome {
         MouseArea {
             z: 2
             anchors.horizontalCenter: parent.horizontalCenter
-            width: vIcon.width
-            height: vIcon.height
+            width: Theme.iconSizeMedium
+            height: width
             opacity: pressed ? root.tapPressOpacity : 1.0
+            Rectangle {
+                anchors.fill: parent
+                visible: root.iconHasAction
+                radius: width / 2
+                color: Theme.rgba(root.on ? Theme.highlightColor : Theme.primaryColor, 0.2)
+            }
             MdiIcon {
                 id: vIcon
+                anchors.centerIn: parent
                 mdiIcons: root.mdiIcons
                 name: (dashboard && root.rev >= 0)
                       ? dashboard.entityIcon(root.entityId, card && card.icon ? card.icon : "") : ""
                 iconColor: root.on ? Theme.highlightColor : Theme.primaryColor
-                width: Theme.iconSizeMedium
+                // Smaller inside the circle, so tiles with and without one line up.
+                width: root.iconHasAction ? Math.round(Theme.iconSizeMedium * 0.65)
+                                          : Theme.iconSizeMedium
             }
             onClicked: root.iconTap()
         }
@@ -109,17 +117,26 @@ CardChrome {
 
         MouseArea {
             z: 2
-            width: hIcon.width
-            height: hIcon.height
+            width: Theme.iconSizeMedium
+            height: width
             anchors.verticalCenter: parent.verticalCenter
             opacity: pressed ? root.tapPressOpacity : 1.0
+            Rectangle {
+                anchors.fill: parent
+                visible: root.iconHasAction
+                radius: width / 2
+                color: Theme.rgba(root.on ? Theme.highlightColor : Theme.primaryColor, 0.2)
+            }
             MdiIcon {
                 id: hIcon
+                anchors.centerIn: parent
                 mdiIcons: root.mdiIcons
                 name: (dashboard && root.rev >= 0)
                       ? dashboard.entityIcon(root.entityId, card && card.icon ? card.icon : "") : ""
                 iconColor: root.on ? Theme.highlightColor : Theme.primaryColor
-                width: Theme.iconSizeMedium
+                // Smaller inside the circle, so tiles with and without one line up.
+                width: root.iconHasAction ? Math.round(Theme.iconSizeMedium * 0.65)
+                                          : Theme.iconSizeMedium
             }
             onClicked: root.iconTap()
         }
@@ -127,7 +144,7 @@ CardChrome {
         Column {
             anchors.verticalCenter: parent.verticalCenter
             width: {
-                var w = parent.width - hIcon.width - Theme.paddingMedium
+                var w = parent.width - Theme.iconSizeMedium - Theme.paddingMedium
                 if (inlineFeatureLoader.active && inlineFeatureLoader.item)
                     w -= inlineFeatureLoader.item.width + Theme.paddingMedium
                 return Math.max(0, w)
@@ -174,9 +191,10 @@ CardChrome {
     }
 
     Loader {
+        id: belowFeatureLoader
         width: parent.width
         active: root.belowFeatures && root.belowFeatures.length > 0
         source: active ? Qt.resolvedUrl("../features/FeatureBar.qml") : ""
-        onLoaded: root.loadFeatures(this, root.belowFeatures)
+        onLoaded: root.loadFeatures(belowFeatureLoader, root.belowFeatures)
     }
 }

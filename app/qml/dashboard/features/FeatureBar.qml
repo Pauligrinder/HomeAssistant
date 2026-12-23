@@ -1,5 +1,6 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
+import ".."
 
 Column {
     id: bar
@@ -35,8 +36,6 @@ Column {
                     return !!bar.dashboard.isVisible(modelData.visibility)
                 return true
             }
-            height: visible && status === Loader.Ready && item
-                    ? Math.max(item.height, item.implicitHeight) : 0
             active: visible
             sourceComponent: bar.componentFor(modelData)
             onLoaded: {
@@ -85,9 +84,12 @@ Column {
 
     function sliderLabel(feature) {
         var t = feature && feature.type ? String(feature.type) : ""
-        // HA feature sliders are unlabeled; brightness is the exception we keep.
         if (t === "light-brightness")
             return i18n.translation("brightness")
+        if (t === "cover-tilt-position")
+            return i18n.translation("tilt")
+        if (t === "cover-position")
+            return i18n.translation("position")
         return ""
     }
 
@@ -227,6 +229,7 @@ Column {
                 var b = (dashboard && bar.rev >= 0) ? Number(dashboard.attribute(entityId, "brightness")) : 0
                 return b ? Math.round(b * 100 / 255) : 0
             }
+            valueText: Math.round(value) + "%"
             label: i18n.translation("brightness")
             onReleased: {
                 if (dashboard)
@@ -463,6 +466,7 @@ Column {
                     return v * 100
                 return v
             }
+            valueText: Math.round(value) + "%"
             label: bar.sliderLabel(feature)
             onReleased: {
                 var t = feature.type

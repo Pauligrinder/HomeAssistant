@@ -35,6 +35,7 @@ CardChrome {
         maximumValue: 100
         stepSize: 1
         value: root.brightness
+        valueText: Math.round(value) + "%"
         label: i18n.translation("brightness")
         onReleased: {
             if (dashboard)

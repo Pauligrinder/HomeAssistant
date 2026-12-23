@@ -219,6 +219,10 @@ public slots:
                                const QString &mediaContentType);
     // Resolve a media-source item and open it in-app (images) or via the system.
     Q_INVOKABLE void openBrowsableMedia(const QString &mediaContentId);
+    // Fetch the original file (the media cache may hold a downscaled copy) into
+    // Pictures/Helmsman. Answers with mediaDownloadFinished.
+    Q_INVOKABLE void downloadMediaToDevice(const QString &mediaContentId,
+                                           const QString &title = QString());
     Q_INVOKABLE void signFrigateStreamPath(const QString &clientId,
                                            const QString &cameraName,
                                            bool legacyPath,
@@ -267,6 +271,8 @@ signals:
     void mediaOpenReady(const QString &mediaContentId,
                         const QString &fileUrl,
                         const QString &mimeType);
+    // savedPath is empty when the download failed.
+    void mediaDownloadFinished(const QString &mediaContentId, const QString &savedPath);
     void frigateStreamPathReady(const QString &key, const QString &path);
     void frigateStreamPathFailed(const QString &key, const QString &message);
 
@@ -355,8 +361,13 @@ private:
     void rebuildConditionEntities();
     void collectConditionEntities(const QVariant &value);
     void collectEntitiesFromConditions(const QVariant &conditions);
-    bool evalConditions(const QVariantList &conditions, bool matchAll) const;
-    bool evalCondition(const QVariantMap &condition) const;
+    // ownerEntityId stands in for conditions that do not name an entity.
+    bool evalConditions(const QVariantList &conditions, bool matchAll,
+                        const QString &ownerEntityId = QString()) const;
+    bool evalCondition(const QVariantMap &condition,
+                       const QString &ownerEntityId = QString()) const;
+    void callServiceForTarget(const QString &domain, const QString &service,
+                              const QVariantMap &data, const QVariantMap &target);
     QString defaultActionType(const QString &entityId, bool icon) const;
     void attachCardConfirmation(QVariantMap *action, const QVariantMap &card) const;
     bool confirmationRequired(const QVariant &confirmation) const;
@@ -366,7 +377,12 @@ private:
     void clearPendingConfirmation();
     QUrl apiUrl(const QString &path) const;
     void getJson(const QString &path, const QString &kind, const QString &tag = QString());
-    void getMedia(const QUrl &url, const QString &tag, int redirects = 0);
+    void getMedia(const QUrl &url, const QString &tag, int redirects = 0,
+                  const QString &kind = QStringLiteral("media"));
+    void failMediaOpen(const QString &path);
+    void finishMediaDownload(const QString &mediaContentId, const QString &savedPath);
+    QString saveMediaToPictures(const QByteArray &data, const QString &title,
+                                const QByteArray &contentType) const;
     void resolveMediaSource(const QString &path);
     void postJson(const QString &path, const QJsonObject &body, const QString &kind, const QString &tag = QString());
     QString mediaCachePath(const QString &path, const QString &suffix = QString()) const;
@@ -384,6 +400,7 @@ private:
     bool m_configLoaded;
     bool m_configFallbackTried;
     bool m_pendingGenerated;
+    bool m_generatedConfig;
     bool m_userIsAdmin;
     int m_statesRevision;
     int m_currentViewIndex;
@@ -462,6 +479,9 @@ private:
     QHash<int, QString> m_mediaOpenById;
     // After an open resolve downloads via getMedia, emit mediaOpenReady for these.
     QSet<QString> m_mediaOpenPending;
+    // Downloads to Pictures: resolve command id -> content id, content id -> title.
+    QHash<int, QString> m_mediaDownloadById;
+    QHash<QString, QString> m_mediaDownloadTitles;
     QHash<QString, QString> m_templates;
     QHash<int, QString> m_templateKeys;
     QHash<QString, QVariantList> m_calendarEvents;

@@ -318,6 +318,36 @@ Page {
                         }
 
                         ComboBox {
+                            id: detailsLevelBox
+                            width: parent.width
+                            label: i18n.translation("details_level")
+                            description: {
+                                if (currentIndex === 1)
+                                    return i18n.translation("details_level_some_help")
+                                if (currentIndex === 2)
+                                    return i18n.translation("details_level_more_help")
+                                if (currentIndex === 3)
+                                    return i18n.translation("details_level_everything_help")
+                                return i18n.translation("details_level_minimal_help")
+                            }
+                            property bool levelReady: false
+                            menu: ContextMenu {
+                                MenuItem { text: i18n.translation("details_level_minimal") }
+                                MenuItem { text: i18n.translation("details_level_some") }
+                                MenuItem { text: i18n.translation("details_level_more") }
+                                MenuItem { text: i18n.translation("details_level_everything") }
+                            }
+                            Component.onCompleted: {
+                                currentIndex = hassClient.detailsLevel
+                                levelReady = true
+                            }
+                            onCurrentIndexChanged: {
+                                if (levelReady && hassClient.detailsLevel !== currentIndex)
+                                    hassClient.detailsLevel = currentIndex
+                            }
+                        }
+
+                        ComboBox {
                             id: engineBox
                             width: parent.width
                             label: i18n.translation("browser_engine")
@@ -804,6 +834,12 @@ Page {
                     hassClient.logout()
                     pageStack.replaceAbove(null, Qt.resolvedUrl("ConnectionPage.qml"), { hassClient: hassClient })
                 }
+            }
+
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: i18n.translation("about_helmsman")
+                onClicked: pageStack.push(Qt.resolvedUrl("AboutPage.qml"), { hassClient: hassClient })
             }
 
             Label {

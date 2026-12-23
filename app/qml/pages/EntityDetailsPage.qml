@@ -99,8 +99,17 @@ Page {
                 continue
             if (key === "access_token" || key === "entity_picture")
                 continue
-            out.push({ "key": key, "value": String(val) })
+            out.push({ "key": key, "value": page.formatAttributeValue(key, val) })
         }
         return out
+    }
+
+    function formatAttributeValue(key, val) {
+        if (key === "brightness") {
+            var b = Number(val)
+            if (isFinite(b))
+                return Math.round(b * 100 / 255) + "%"
+        }
+        return String(val)
     }
 }

@@ -15,7 +15,7 @@ CardChrome {
         for (var i = 0; i < list.length; ++i) {
             var e = list[i]
             if (e && typeof e === "object" && String(e.entity || "") === entityId && e.name)
-                return String(e.name)
+                return root.labelFor(entityId, e.name)
         }
         return (dashboard && root.rev >= 0) ? dashboard.friendlyName(entityId) : entityId
     }

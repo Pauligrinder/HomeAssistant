@@ -40,7 +40,7 @@ CardChrome {
 
     function entityName(entry, entityId) {
         if (entry && typeof entry === "object" && entry.name)
-            return String(entry.name)
+            return root.labelFor(entityId, entry.name)
         if (dashboard)
             return dashboard.friendlyName(entityId)
         return entityId
