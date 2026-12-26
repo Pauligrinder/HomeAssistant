@@ -139,6 +139,8 @@ public:
                    bool ignoreSslErrors);
     void start();
     void stop();
+    // No polling while the display is off; turning it on refreshes at once.
+    void setDisplayOn(bool on);
 
 public slots:
     void setSelectedEntityIds(const QStringList &ids);
@@ -245,6 +247,7 @@ private:
     void getAllStates();
     void getEntityState(const QString &entityId);
     void callService(const QString &domain, const QString &service, const QJsonObject &body);
+    bool postApi(const QString &path, const QJsonObject &body);
     void applyStates(const QByteArray &data);
     void applyOneState(const QByteArray &data);
     QVariantMap entityFromState(const QJsonObject &state) const;
@@ -280,6 +283,7 @@ private:
     bool m_busy;
     bool m_active;
     bool m_appActive;
+    bool m_displayOn;
     bool m_dbusRegistered;
     bool m_openSettingsPending;
     bool m_loadingSelected;

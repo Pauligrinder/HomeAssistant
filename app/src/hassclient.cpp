@@ -1,10 +1,12 @@
 #include "hassclient.h"
 #include "helmsmani18n.h"
 #include "appsettings.h"
+#include "displaywatcher.h"
 #include "helmsmanlog.h"
 #include "hasspushchannel.h"
 #include "hasswebsocket.h"
 #include "lovelacecoordinator.h"
+#include "unifiedpushconnector.h"
 #include "widgetcoordinator.h"
 
 #include <QNetworkAccessManager>
@@ -31,6 +33,7 @@
 #include <QStringList>
 #include <QLibraryInfo>
 #include <QCoreApplication>
+#include <QGuiApplication>
 #include <QProcess>
 #include <QVariantList>
 #include <QDir>
@@ -54,6 +57,8 @@ const qint64 kTokenRefreshLeadMs = 5 * 60 * 1000;
 // Give up after this many rejected refreshes so a revoked refresh token cannot
 // turn into an endless stream of failed logins on the Home Assistant side.
 const int kMaxPushRefreshFailures = 3;
+// A failed push registration is not worth waking the radio for every minute.
+const qint64 kPushRegistrationRetryMs = 10 * 60 * 1000;
 
 // Sensor startup used to run inside the login reply handler, which wedged the
 // UI thread on external connections while the dashboard was still loading.
@@ -416,6 +421,8 @@ HassClient::HassClient(QObject *parent)
     , m_lovelace(new LovelaceCoordinator(this))
     , m_sensors(new SensorCoordinator(this))
     , m_widget(new WidgetCoordinator(this))
+    , m_display(new DisplayWatcher(this))
+    , m_unifiedPush(new UnifiedPushConnector(this))
     , m_pendingKind(RequestNone)
     , m_pendingReply(nullptr)
     , m_busy(false)
@@ -429,6 +436,8 @@ HassClient::HassClient(QObject *parent)
     , m_testingConnection(false)
     , m_testIgnoreSslErrors(false)
     , m_pendingPushAfterRefresh(false)
+    , m_realtimePaused(false)
+    , m_socketPaused(false)
     , m_coverNotificationsEnabled(true)
     , m_nativeDashboardEnabled(true)
     , m_dashboardModeToggleEnabled(false)
@@ -446,6 +455,8 @@ HassClient::HassClient(QObject *parent)
     , m_pushRefreshFailures(0)
     , m_port(kDefaultHttpPort)
     , m_testReply(nullptr)
+    , m_pushRegistrationReply(nullptr)
+    , m_pushRegistrationRetryAtMs(0)
 {
     m_endpointDebounceTimer.setSingleShot(true);
     m_endpointDebounceTimer.setInterval(1500);
@@ -517,6 +528,27 @@ HassClient::HassClient(QObject *parent)
     connect(m_lovelace, SIGNAL(readyChanged()),
             this, SLOT(syncZonesFromLovelace()));
 
+    connect(m_display, SIGNAL(displayOnChanged()),
+            this, SLOT(updateRealtimePause()));
+    if (qGuiApp) {
+        connect(qGuiApp, SIGNAL(applicationStateChanged(Qt::ApplicationState)),
+                this, SLOT(updateRealtimePause()));
+    }
+    connect(m_unifiedPush, SIGNAL(enabledChanged()),
+            this, SIGNAL(unifiedPushEnabledChanged()));
+    connect(m_unifiedPush, SIGNAL(enabledChanged()),
+            this, SIGNAL(unifiedPushStateChanged()));
+    connect(m_unifiedPush, SIGNAL(errorCodeChanged()),
+            this, SLOT(onUnifiedPushStatusChanged()));
+    connect(m_unifiedPush, SIGNAL(deliveryConfirmedChanged()),
+            this, SLOT(onUnifiedPushStatusChanged()));
+    connect(m_unifiedPush, SIGNAL(lastReceivedChanged()),
+            this, SIGNAL(unifiedPushStateChanged()));
+    connect(m_unifiedPush, SIGNAL(endpointChanged()),
+            this, SLOT(onUnifiedPushEndpointChanged()));
+    connect(m_unifiedPush, SIGNAL(notificationReceived(QString,QString,QVariantMap)),
+            this, SLOT(onUnifiedPushNotification(QString,QString,QVariantMap)));
+
     m_authClientId = QString();
     loadSession();
 
@@ -536,6 +568,9 @@ HassClient::HassClient(QObject *parent)
     m_haProfileLanguage = sanitizeUiLanguage(
                 ui.value(QStringLiteral("haProfileLanguage")).toString());
     m_availableUiLanguages = buildAvailableUiLanguages();
+    m_haPushUrl = ui.value(QStringLiteral("unifiedPush/homeAssistantUrl")).toString();
+    m_haPushWebhook = ui.value(QStringLiteral("unifiedPush/homeAssistantWebhook")).toString();
+    m_unifiedPush->start();
 }
 
 HassClient::~HassClient()
@@ -594,6 +629,34 @@ SensorCoordinator *HassClient::sensors() const { return m_sensors; }
 WidgetCoordinator *HassClient::widget() const { return m_widget; }
 LovelaceCoordinator *HassClient::lovelace() const { return m_lovelace; }
 bool HassClient::coverNotificationsEnabled() const { return m_coverNotificationsEnabled; }
+bool HassClient::unifiedPushEnabled() const { return m_unifiedPush->enabled(); }
+
+QString HassClient::unifiedPushState() const
+{
+    if (!m_unifiedPush->enabled())
+        return QStringLiteral("off");
+    const QString error = m_unifiedPush->errorCode();
+    if (error == QLatin1String("no_distributor") || error == QLatin1String("refused")
+            || error == QLatin1String("not_delivered"))
+        return error;
+    if (!error.isEmpty())
+        return QStringLiteral("failed");
+    if (!pushRegistered() || !m_unifiedPush->deliveryConfirmed())
+        return QStringLiteral("waiting");
+    return m_unifiedPush->lastReceived().isValid()
+            ? QStringLiteral("active") : QStringLiteral("ready");
+}
+
+QString HassClient::unifiedPushServer() const
+{
+    return QUrl(m_unifiedPush->endpoint()).host();
+}
+
+QDateTime HassClient::unifiedPushLastReceived() const
+{
+    return m_unifiedPush->lastReceived();
+}
+
 bool HassClient::nativeDashboardEnabled() const { return m_nativeDashboardEnabled; }
 bool HassClient::dashboardModeToggleEnabled() const { return m_dashboardModeToggleEnabled; }
 int HassClient::detailsLevel() const { return m_detailsLevel; }
@@ -892,6 +955,11 @@ void HassClient::setCoverNotificationsEnabled(bool enabled)
     QSettings ui(AppSettings::filePath(), QSettings::IniFormat);
     ui.setValue(QStringLiteral("coverNotificationsEnabled"), enabled);
     emit coverNotificationsEnabledChanged();
+}
+
+void HassClient::setUnifiedPushEnabled(bool enabled)
+{
+    m_unifiedPush->setEnabled(enabled);
 }
 
 void HassClient::setNativeDashboardEnabled(bool enabled)
@@ -1950,6 +2018,11 @@ void HassClient::onTokenRefreshTimeout()
         m_tokenRefreshTimer.stop();
         return;
     }
+    syncPushRegistration();
+    m_unifiedPush->retryTest();
+    // The distributor may have been stopped since the socket was closed.
+    if (m_realtimePaused)
+        applyRealtimePause();
     if (accessTokenStillFresh(static_cast<int>(kTokenRefreshLeadMs / 1000)))
         return;
     if (!startQuietTokenRefresh())
@@ -2608,6 +2681,176 @@ void HassClient::ensureMobileAppRegistration()
     registerMobileApp();
 }
 
+// The fields Home Assistant requires both when registering and when updating.
+QJsonObject HassClient::registrationDetails() const
+{
+    QJsonObject details;
+    details.insert(QStringLiteral("app_version"), appVersion());
+    details.insert(QStringLiteral("device_name"), m_deviceName);
+    details.insert(QStringLiteral("manufacturer"), QStringLiteral("Jolla"));
+    details.insert(QStringLiteral("model"), QSysInfo::prettyProductName());
+    details.insert(QStringLiteral("os_version"), QSysInfo::productVersion());
+    return details;
+}
+
+void HassClient::onUnifiedPushEndpointChanged()
+{
+    m_pushRegistrationRetryAtMs = 0;
+    syncPushRegistration();
+    if (m_realtimePaused)
+        applyRealtimePause();
+    emit unifiedPushStateChanged();
+}
+
+void HassClient::onUnifiedPushStatusChanged()
+{
+    if (m_realtimePaused)
+        applyRealtimePause();
+    emit unifiedPushStateChanged();
+}
+
+bool HassClient::pushRegistered() const
+{
+    return !m_haPushUrl.isEmpty() && !m_webhookId.isEmpty()
+            && m_haPushUrl == m_unifiedPush->endpoint()
+            && m_haPushWebhook == m_webhookId;
+}
+
+bool HassClient::notificationsWithoutSocket() const
+{
+    return m_unifiedPush->enabled() && m_unifiedPush->errorCode().isEmpty()
+            && m_unifiedPush->deliveryConfirmed() && pushRegistered()
+            && m_unifiedPush->distributorRunning();
+}
+
+void HassClient::syncPushRegistration()
+{
+    if (!m_loggedIn || m_webhookId.isEmpty() || m_baseUrl.isEmpty()
+            || m_pushRegistrationReply)
+        return;
+    const QString wanted = m_unifiedPush->endpoint();
+    const QString known = m_haPushWebhook == m_webhookId ? m_haPushUrl : QString();
+    if (wanted == known)
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (now < m_pushRegistrationRetryAtMs
+            && m_pushRegistrationRetryAtMs - now <= kPushRegistrationRetryMs)
+        return;
+    m_pushRegistrationRetryAtMs = now + kPushRegistrationRetryMs;
+
+    ensureDeviceName();
+    // Home Assistant replaces app_data as a whole, so leaving the push fields
+    // out is how they are removed again.
+    QJsonObject appData;
+    appData.insert(QStringLiteral("push_websocket_channel"), true);
+    if (!wanted.isEmpty()) {
+        appData.insert(QStringLiteral("push_url"), wanted);
+        // Required next to push_url. The address itself is the secret here.
+        appData.insert(QStringLiteral("push_token"), QStringLiteral("unifiedpush"));
+    }
+    QJsonObject data = registrationDetails();
+    data.insert(QStringLiteral("app_data"), appData);
+    QJsonObject body;
+    body.insert(QStringLiteral("type"), QStringLiteral("update_registration"));
+    body.insert(QStringLiteral("data"), data);
+
+    QNetworkRequest request(apiUrl(QStringLiteral("/api/webhook/") + m_webhookId));
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    request.setRawHeader("Accept", "application/json");
+    request.setRawHeader("User-Agent", kClientName);
+    m_pushRegistrationReply = m_nam->post(
+                request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    m_pushRegistrationReply->setProperty("pushUrl", wanted);
+    m_pushRegistrationReply->setProperty("webhook", m_webhookId);
+    QTimer::singleShot(30 * 1000, m_pushRegistrationReply, SLOT(abort()));
+    connect(m_pushRegistrationReply, SIGNAL(finished()),
+            this, SLOT(onPushRegistrationFinished()));
+}
+
+void HassClient::onPushRegistrationFinished()
+{
+    QNetworkReply *reply = m_pushRegistrationReply;
+    if (!reply)
+        return;
+    m_pushRegistrationReply = nullptr;
+    reply->deleteLater();
+
+    const QString pushUrl = reply->property("pushUrl").toString();
+    const QString webhook = reply->property("webhook").toString();
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QJsonObject registration = QJsonDocument::fromJson(reply->readAll()).object();
+    // Home Assistant answers 200 with an empty body to an unknown webhook or a
+    // rejected payload, so check that it echoes what was sent.
+    const QJsonValue echoed = registration.value(QStringLiteral("app_data"));
+    if (status != 200 || !echoed.isObject()
+            || echoed.toObject().value(QStringLiteral("push_url")).toString() != pushUrl) {
+        qWarning() << "Helmsman push: registration update failed, HTTP" << status
+                   << reply->error();
+        return;
+    }
+
+    m_haPushUrl = pushUrl;
+    m_haPushWebhook = webhook;
+    m_pushRegistrationRetryAtMs = 0;
+    QSettings settings(AppSettings::filePath(), QSettings::IniFormat);
+    settings.setValue(QStringLiteral("unifiedPush/homeAssistantUrl"), m_haPushUrl);
+    settings.setValue(QStringLiteral("unifiedPush/homeAssistantWebhook"), m_haPushWebhook);
+    qWarning() << "Helmsman push: Home Assistant"
+               << (pushUrl.isEmpty() ? "uses the socket only" : "knows the push address");
+    emit unifiedPushStateChanged();
+    // The address may have changed while the request was under way.
+    syncPushRegistration();
+    if (m_realtimePaused)
+        applyRealtimePause();
+}
+
+void HassClient::updateRealtimePause()
+{
+    const bool displayOn = m_display->displayOn();
+    m_widget->setDisplayOn(displayOn);
+
+    // Once paused, wait until someone actually looks at the app again. The
+    // cover and Events view poll on their own.
+    const bool active = QGuiApplication::applicationState() == Qt::ApplicationActive;
+    const bool paused = !displayOn || (m_realtimePaused && !active);
+    if (m_realtimePaused == paused)
+        return;
+    m_realtimePaused = paused;
+    if (paused) {
+        applyRealtimePause();
+        return;
+    }
+    HelmsmanLog::info(QStringLiteral("ws"),
+                      QStringLiteral("resume live updates reconnect=%1").arg(m_socketPaused));
+    m_lovelace->setLiveUpdates(true);
+    if (m_socketPaused) {
+        m_socketPaused = false;
+        if (m_loggedIn)
+            startPushChannel();
+    }
+}
+
+// With push notifications in place the socket has no job while nobody looks.
+// Without them it stays open for notifications and only live states stop.
+void HassClient::applyRealtimePause()
+{
+    const bool closeSocket = notificationsWithoutSocket();
+    if (closeSocket && !m_socketPaused) {
+        HelmsmanLog::info(QStringLiteral("ws"),
+                          QStringLiteral("display off; closing the socket"));
+        m_socketPaused = true;
+        m_websocket->stop();
+    }
+    m_lovelace->setLiveUpdates(false);
+    if (!closeSocket && m_socketPaused) {
+        HelmsmanLog::info(QStringLiteral("ws"),
+                          QStringLiteral("push unavailable; reopening the socket"));
+        m_socketPaused = false;
+        if (m_loggedIn)
+            startPushChannel();
+    }
+}
+
 void HassClient::registerMobileApp()
 {
     if (m_mobileRegisterInFlight)
@@ -2618,16 +2861,11 @@ void HassClient::registerMobileApp()
     QJsonObject appData;
     appData.insert(QStringLiteral("push_websocket_channel"), true);
 
-    QJsonObject body;
+    QJsonObject body = registrationDetails();
     body.insert(QStringLiteral("device_id"), m_deviceId);
     body.insert(QStringLiteral("app_id"), QStringLiteral("harbour.helmsman"));
     body.insert(QStringLiteral("app_name"), QStringLiteral("Helmsman"));
-    body.insert(QStringLiteral("app_version"), appVersion());
-    body.insert(QStringLiteral("device_name"), m_deviceName);
-    body.insert(QStringLiteral("manufacturer"), QStringLiteral("Jolla"));
-    body.insert(QStringLiteral("model"), QSysInfo::prettyProductName());
     body.insert(QStringLiteral("os_name"), QStringLiteral("Sailfish OS"));
-    body.insert(QStringLiteral("os_version"), QSysInfo::productVersion());
     body.insert(QStringLiteral("supports_encryption"), false);
     body.insert(QStringLiteral("app_data"), appData);
 
@@ -2839,7 +3077,7 @@ void HassClient::onDiagHeartbeatTimeout()
             : -1;
     HelmsmanLog::info(QStringLiteral("status"),
                       QStringLiteral("loggedIn=%1 ws=%2 auth=%3 push=%4 tokenLeft=%5ms "
-                                     "native=%6 ready=%7 busy=%8 url=%9")
+                                     "native=%6 ready=%7 busy=%8 url=%9 paused=%10")
                       .arg(m_loggedIn)
                       .arg(m_websocket && m_websocket->connected())
                       .arg(m_websocket && m_websocket->authenticated())
@@ -2848,7 +3086,8 @@ void HassClient::onDiagHeartbeatTimeout()
                       .arg(m_nativeDashboardEnabled)
                       .arg(m_lovelace && m_lovelace->ready())
                       .arg(m_lovelace && m_lovelace->busy())
-                      .arg(m_baseUrl));
+                      .arg(m_baseUrl)
+                      .arg(m_socketPaused ? 2 : m_realtimePaused ? 1 : 0));
 }
 
 void HassClient::notifyAppForegrounded()
@@ -2881,14 +3120,20 @@ void HassClient::startPushChannel()
     if (m_accessToken.isEmpty() || m_baseUrl.isEmpty())
         return;
     configureRealtime();
-    if (m_websocket)
-        m_websocket->start();
+    m_socketPaused = m_realtimePaused && notificationsWithoutSocket();
+    if (m_websocket) {
+        if (m_socketPaused)
+            m_websocket->stop();
+        else
+            m_websocket->start();
+    }
     syncLovelaceRunning();
     if (m_pushChannel) {
         m_pushChannel->configure(m_baseUrl, m_accessToken, m_accessExpiresAt,
                                  m_webhookId, m_ignoreSslErrors);
         m_pushChannel->start();
     }
+    syncPushRegistration();
     scheduleTokenRefresh();
 }
 
@@ -2934,6 +3179,16 @@ void HassClient::onPushWebhookNotFound()
 
     qWarning() << "Helmsman: registered mobile_app webhook no longer exists; registering again";
     onMobileAppDeleted();
+}
+
+void HassClient::onUnifiedPushNotification(const QString &title,
+                                           const QString &message,
+                                           const QVariantMap &data)
+{
+    // Home Assistant keeps pushing to the address after signing out here.
+    if (m_webhookId.isEmpty())
+        return;
+    onPushNotificationReceived(title, message, data);
 }
 
 void HassClient::onPushNotificationReceived(const QString &title,
