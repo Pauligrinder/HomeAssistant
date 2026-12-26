@@ -1,6 +1,7 @@
 import QtQuick 2.6
 import QtPositioning 5.2
 import Nemo.DBus 2.0
+import "AutoLocation.js" as Auto
 
 // Location reporter for mobile_app update_location.
 // Does not keep GPS running. Listens for GeoClue PositionChanged from other
@@ -12,6 +13,11 @@ import Nemo.DBus 2.0
 // is up, or it wedges the app the same way sensor registration used to.
 // GeoClue D-Bus listeners are Loader-gated the same way: instantiating them
 // at ApplicationWindow construction activated GPS before the first frame.
+//
+// Auto mode (preset 3): AutoLocation.js decides when to run a burst — on a
+// new cell tower, a Wi-Fi change, while moving, or at the stale interval —
+// with backoff after bursts that find nothing. Bursts and accepted fixes
+// work exactly as in balanced. Its decisions are logged as "Helmsman auto:".
 Item {
     id: reporter
     property var hassClient
@@ -34,14 +40,19 @@ Item {
     readonly property int staleMinutes: hassClient && hassClient.sensors
             ? hassClient.sensors.locationStaleMinutes : 15
     readonly property int startDelayMs: 4000
+    readonly property int rawLocationPreset: hassClient && hassClient.sensors
+            ? hassClient.sensors.locationPreset : 1
+    // Auto runs balanced bursts; only when to run them differs.
+    readonly property bool autoMode: !reporter.liveLocation && reporter.rawLocationPreset === 3
     readonly property int locationPreset: {
         if (reporter.liveLocation)
             return 2
-        return hassClient && hassClient.sensors ? hassClient.sensors.locationPreset : 1
+        return reporter.rawLocationPreset === 3 ? 1 : reporter.rawLocationPreset
     }
     // Accurate may run a slightly longer confirmatory burst; saver/balanced stay short.
     // Live keeps GPS on continuously with a short update interval.
     readonly property int seekTimeoutMs: reporter.liveLocation ? 24 * 60 * 60 * 1000
+            : reporter.autoMode && reporter.autoStill ? 45000
             : (locationPreset >= 2 ? 90000 : 60000)
     readonly property int seekUpdateMs: reporter.liveLocation ? 2000
             : (locationPreset >= 2 ? 3000 : 5000)
@@ -69,6 +80,15 @@ Item {
     property double pendingAtMs: 0
     property bool havePending: false
 
+    // Auto mode state (AutoLocation.js) and log bookkeeping.
+    property var autoState: Auto.newState()
+    // autoState.mode as a property, for the bindings (a still burst is
+    // shorter: indoors a fix that comes at all came within 40 s on 12-17)
+    property bool autoStill: true
+    property string autoReason: ""
+    property string autoLastSkip: ""
+    property double cellPollPausedUntilMs: 0
+    property bool cellPollBusy: false
     function staleMs() {
         return Math.max(5, reporter.staleMinutes) * 60 * 1000
     }
@@ -98,6 +118,8 @@ Item {
             return false
         if (reporter.liveLocation)
             return true
+        if (reporter.autoMode)
+            return reporter.autoDecide()
         if (!reporter.locationIsStale())
             return false
         if (reporter.lastSeekAtMs <= 0)
@@ -263,6 +285,9 @@ Item {
         }
         hassClient.sensors.updateLocation(latitude, longitude, acc, -1,
                                           speed, alt, course, vacc)
+        if (reporter.autoMode)
+            reporter.autoLogChange(Auto.onFix(reporter.autoState, latitude, longitude, now),
+                                   "fix acc=" + Math.round(acc) + " src=" + src)
 
         // Fresh GPS-quality fix: end the burst early (keep running in live mode).
         if (!reporter.liveLocation
@@ -298,6 +323,7 @@ Item {
         if (!reporter.canSelfSeek())
             return
         startDelayTimer.stop()
+        reporter.autoSeekStarted(reporter.autoReason)
         reporter.seeking = true
         reporter.lastSeekGotFix = false
         reporter.lastSeekAtMs = reporter.nowMs()
@@ -311,8 +337,107 @@ Item {
     function stopSeek() {
         startDelayTimer.stop()
         seekTimeoutTimer.stop()
+        var wasSeeking = reporter.seeking
         reporter.seeking = false
         positionSource.active = false
+        if (wasSeeking)
+            reporter.autoSeekEnded()
+    }
+
+    // ---- Auto mode -------------------------------------------------------
+
+    function autoLog(message) {
+        reporter.autoStill = reporter.autoState.mode === "still"
+        console.log("Helmsman auto: " + message
+                    + " mode=" + reporter.autoState.mode
+                    + " failures=" + reporter.autoState.failures)
+    }
+
+    function autoLogChange(change, why) {
+        if (change)
+            reporter.autoLog(change.from + "->" + change.to
+                             + (change.distM >= 0 ? " distM=" + change.distM : "")
+                             + " on " + why)
+    }
+
+    // Whether auto wants a burst now; logs why not when that changes.
+    function autoDecide() {
+        var d = Auto.decide(reporter.autoState, reporter.nowMs(), reporter.staleMs())
+        if (d.seek) {
+            reporter.autoReason = d.reason
+            reporter.autoLastSkip = ""
+            return true
+        }
+        if (d.reason !== reporter.autoLastSkip) {
+            reporter.autoLastSkip = d.reason
+            reporter.autoLog("wait reason=" + d.reason + " nextInS=" + Math.round(d.waitMs / 1000))
+        }
+        return false
+    }
+
+    function autoSeekStarted(reason) {
+        if (!reporter.autoMode)
+            return
+        Auto.onSeekStart(reporter.autoState, reporter.nowMs(), reason)
+        reporter.autoLog("burst start reason=" + (reason || "?"))
+        reporter.autoReason = ""
+    }
+
+    function autoSeekEnded() {
+        if (!reporter.autoMode)
+            return
+        var now = reporter.nowMs()
+        var tookS = Math.round((now - reporter.lastSeekAtMs) / 1000)
+        // Cut short because reporting stopped (back on home Wi-Fi, switched
+        // off): not a burst that failed to find us, so no backoff step.
+        if (!reporter.enabled && !reporter.lastSeekGotFix) {
+            reporter.autoLog("burst cancelled tookS=" + tookS)
+            return
+        }
+        var change = Auto.onSeekEnd(reporter.autoState, reporter.lastSeekGotFix, now)
+        reporter.autoLog("burst end gotFix=" + reporter.lastSeekGotFix + " tookS=" + tookS)
+        reporter.autoLogChange(change, "failed bursts")
+    }
+
+    // Serving cell from oFono, then a decision. Cheap: one D-Bus call per
+    // stale-check tick, only while auto runs. Errors (no modem, sandbox
+    // refusal) pause polling for 10 minutes; auto then works without cells.
+    function autoPollCell() {
+        var now = reporter.nowMs()
+        // Know the current network before it changes, so the first change
+        // (leaving it) counts as a trigger.
+        if (reporter.autoState.lastWifi === null && hassClient)
+            Auto.onWifi(reporter.autoState, hassClient.currentWifiSsid, now)
+        if (reporter.cellPollBusy || now < reporter.cellPollPausedUntilMs) {
+            reporter.autoMaybeSeek()
+            return
+        }
+        reporter.cellPollBusy = true
+        cellReg.typedCall("GetProperties", [],
+            function(props) {
+                reporter.cellPollBusy = false
+                var key = ""
+                if (props && props.CellId !== undefined && props.CellId !== null)
+                    key = [props.MobileCountryCode, props.MobileNetworkCode,
+                           props.LocationAreaCode, props.CellId].join("-")
+                var r = Auto.onCell(reporter.autoState, key, reporter.nowMs())
+                if (r === "new" || r === "seen" || r === "first")
+                    reporter.autoLog("cell " + r + " tag=" + Auto.tag(key)
+                                     + " tech=" + (props && props.Technology ? props.Technology : "?"))
+                reporter.autoMaybeSeek()
+            },
+            function(error, message) {
+                reporter.cellPollBusy = false
+                reporter.cellPollPausedUntilMs = reporter.nowMs() + 10 * 60 * 1000
+                reporter.autoLog("cell unavailable: " + error + " " + (message || "")
+                                 + " (retry in 10 min)")
+                reporter.autoMaybeSeek()
+            })
+    }
+
+    function autoMaybeSeek() {
+        if (reporter.autoMode && reporter.canSelfSeek())
+            reporter.startSeek()
     }
 
     function applyMode() {
@@ -346,6 +471,7 @@ Item {
         if (reporter.seeking)
             reporter.stopSeek()
         startDelayTimer.stop()
+        reporter.autoSeekStarted("refresh")
         reporter.seeking = true
         reporter.lastSeekGotFix = false
         reporter.lastSeekAtMs = reporter.nowMs()
@@ -385,6 +511,10 @@ Item {
         repeat: true
         running: reporter.enabled
         onTriggered: {
+            if (reporter.autoMode) {
+                reporter.autoPollCell()
+                return
+            }
             if (reporter.canSelfSeek())
                 reporter.startSeek()
         }
@@ -415,6 +545,16 @@ Item {
             reporter.acceptFix(coord.latitude, coord.longitude, accuracy, ts, "qt",
                                speed, alt, course, vacc)
         }
+    }
+
+    // Serving cell for auto mode (polled, not subscribed: NetworkRegistration
+    // also signals every signal-strength change).
+    DBusInterface {
+        id: cellReg
+        bus: DBus.SystemBus
+        service: "org.ofono"
+        path: "/ril_0"
+        iface: "org.ofono.NetworkRegistration"
     }
 
     DBusInterface {
@@ -466,6 +606,28 @@ Item {
         onLocationStaleMinutesChanged: reporter.applyMode()
         onLiveLocationActiveChanged: reporter.applyMode()
         onLocationRefreshRequested: reporter.refreshNow()
+        onLocationPresetChanged: {
+            reporter.autoState = Auto.newState()
+            reporter.autoStill = true
+            reporter.autoLastSkip = ""
+            // Read the setting itself: the autoMode binding may not have
+            // caught up with this change yet.
+            if (hassClient.sensors.locationPreset === 3)
+                reporter.autoLog("on (stale interval " + reporter.staleMinutes + " min)")
+            reporter.applyMode()
+        }
+    }
+
+    Connections {
+        target: hassClient ? hassClient : null
+        onCurrentWifiSsidChanged: {
+            if (!reporter.autoMode)
+                return
+            if (Auto.onWifi(reporter.autoState, hassClient.currentWifiSsid, reporter.nowMs()))
+                reporter.autoLog("wifi changed connected="
+                                 + (hassClient.currentWifiSsid.length > 0))
+            reporter.autoMaybeSeek()
+        }
     }
 
     Connections {
