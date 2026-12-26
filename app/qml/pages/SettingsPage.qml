@@ -654,6 +654,7 @@ Page {
                                 MenuItem { text: i18n.translation("battery_saver") }
                                 MenuItem { text: i18n.translation("balanced") }
                                 MenuItem { text: i18n.translation("accurate") }
+                                MenuItem { text: i18n.translation("auto_location") }
                             }
                             Component.onCompleted: {
                                 currentIndex = hassClient.sensors
@@ -680,6 +681,8 @@ Page {
                                     return i18n.translation("location_mode_saver")
                                 if (locationPresetBox.currentIndex === 2)
                                     return i18n.translation("location_mode_accurate")
+                                if (locationPresetBox.currentIndex === 3)
+                                    return i18n.translation("location_mode_auto")
                                 return i18n.translation("location_mode_balanced")
                             }
                         }

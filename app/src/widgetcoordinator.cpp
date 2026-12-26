@@ -46,6 +46,10 @@ const char *kDbusService = "org.helmsman.harbour-helmsman";
 // kDbusService would make Events View heartbeats auto-launch the app.
 const char *kDbusUiService = "org.helmsman.harbour-helmsman.ui";
 const char *kDbusPath = "/widget";
+// Fast polling only while the app is in front. The Events view widget asks
+// for a refresh itself whenever it is shown (and every 30 s while shown);
+// polling every 8 s for as long as the widget merely exists kept the app
+// busy and up to six TLS connections open all day.
 const int kPollIntervalMs = 8000;
 const int kBackgroundPollIntervalMs = 60 * 1000;
 const int kHistoryIntervalMs = 5 * 60 * 1000;
@@ -1916,8 +1920,7 @@ void WidgetCoordinator::setEventsViewWidgetEnabled(bool enabled)
 
 void WidgetCoordinator::updatePollInterval()
 {
-    const bool fast = m_appActive || m_eventsViewWidgetEnabled;
-    const int interval = fast ? kPollIntervalMs : kBackgroundPollIntervalMs;
+    const int interval = m_appActive ? kPollIntervalMs : kBackgroundPollIntervalMs;
     if (m_pollTimer.interval() == interval)
         return;
     m_pollTimer.setInterval(interval);
@@ -2141,8 +2144,11 @@ void WidgetCoordinator::getSelectedStates()
     }
 
     setBusy(true);
-    for (const QString &id : ids)
-        getEntityState(id);
+    // One request at a time: sent together, Qt opened a TLS connection per
+    // entity (up to six) and kept every one of them alive between polls.
+    m_selectedQueue = ids;
+    m_selectedOutstanding = ids.size();
+    getEntityState(m_selectedQueue.takeFirst());
 }
 
 void WidgetCoordinator::getAllStates()
@@ -2177,7 +2183,6 @@ void WidgetCoordinator::getEntityState(const QString &entityId)
     reply->setProperty("kind", int(RequestOneState));
     reply->setProperty("token", m_accessToken);
     connect(reply, SIGNAL(finished()), this, SLOT(onReplyFinished()));
-    ++m_selectedOutstanding;
 }
 
 QStringList WidgetCoordinator::historyEntityIds() const
@@ -2909,8 +2914,18 @@ void WidgetCoordinator::onReplyFinished()
         m_allStatesReply = nullptr;
     if (reply == m_historyReply)
         m_historyReply = nullptr;
-    if (kind == RequestOneState)
+    if (kind == RequestOneState) {
         m_selectedOutstanding = qMax(0, m_selectedOutstanding - 1);
+        // Unreachable or rejected: the rest of the queue would fail the same way.
+        const bool giveUp = (netError != QNetworkReply::NoError && status == 0)
+                || status == 401 || !m_active || m_accessToken.isEmpty();
+        if (giveUp) {
+            m_selectedQueue.clear();
+            m_selectedOutstanding = 0;
+        } else if (!m_selectedQueue.isEmpty()) {
+            getEntityState(m_selectedQueue.takeFirst());
+        }
+    }
     reply->deleteLater();
 
     if (kind == RequestStates || (kind == RequestOneState && m_selectedOutstanding == 0))

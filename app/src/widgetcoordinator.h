@@ -285,6 +285,7 @@ private:
     bool m_loadingSelected;
     bool m_tokenRejected;
     int m_selectedOutstanding;
+    QStringList m_selectedQueue;
     QNetworkReply *m_allStatesReply;
     QNetworkReply *m_historyReply;
     QString m_lastError;
