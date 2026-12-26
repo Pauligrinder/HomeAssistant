@@ -1083,6 +1083,7 @@ WidgetCoordinator::WidgetCoordinator(QObject *parent)
     , m_busy(false)
     , m_active(false)
     , m_appActive(true)
+    , m_displayOn(true)
     , m_dbusRegistered(false)
     , m_openSettingsPending(false)
     , m_loadingSelected(false)
@@ -1224,7 +1225,7 @@ void WidgetCoordinator::configure(const QString &baseUrl,
 void WidgetCoordinator::start()
 {
     setActive(true);
-    if (!m_pollTimer.isActive())
+    if (m_displayOn && !m_pollTimer.isActive())
         m_pollTimer.start();
     scheduleStates();
 }
@@ -1236,8 +1237,26 @@ void WidgetCoordinator::stop()
     setActive(false);
 }
 
+void WidgetCoordinator::setDisplayOn(bool on)
+{
+    if (m_displayOn == on)
+        return;
+    m_displayOn = on;
+    if (!on) {
+        m_pollTimer.stop();
+        return;
+    }
+    if (!m_active)
+        return;
+    m_pollTimer.start();
+    scheduleStates();
+}
+
 void WidgetCoordinator::scheduleStates()
 {
+    // Turning the display on schedules this again.
+    if (!m_displayOn)
+        return;
     if (!m_startupTimer.isActive())
         m_startupTimer.start();
 }
@@ -1812,15 +1831,22 @@ bool WidgetCoordinator::FireNotificationAction(const QString &action, const QStr
         qWarning() << "Helmsman: ignoring empty notification action";
         return false;
     }
-    if (!m_websocket || !m_websocket->authenticated()) {
-        qWarning() << "Helmsman: cannot send notification action while disconnected";
-        return false;
-    }
-
     QJsonObject eventData;
     eventData.insert(QStringLiteral("action"), actionId);
     if (!tag.isEmpty())
         eventData.insert(QStringLiteral("tag"), tag);
+
+    // The socket is closed while nobody looks at the dashboard, so a
+    // notification can be answered without one.
+    if (!m_websocket || !m_websocket->authenticated()) {
+        if (!postApi(QStringLiteral("/api/events/mobile_app_notification_action"),
+                     eventData)) {
+            qWarning() << "Helmsman: cannot send notification action without a valid login";
+            return false;
+        }
+        qWarning() << "Helmsman: sent notification action over HTTP" << actionId;
+        return true;
+    }
 
     QJsonObject command;
     command.insert(QStringLiteral("type"), QStringLiteral("fire_event"));
@@ -2307,14 +2333,18 @@ void WidgetCoordinator::applyHistory(const QByteArray &data)
 
 void WidgetCoordinator::callService(const QString &domain, const QString &service, const QJsonObject &body)
 {
+    postApi(QStringLiteral("/api/services/%1/%2").arg(domain, service), body);
+}
+
+bool WidgetCoordinator::postApi(const QString &path, const QJsonObject &body)
+{
     if (m_baseUrl.isEmpty() || m_accessToken.isEmpty())
-        return;
+        return false;
     if (!accessTokenUsable()) {
         emit accessTokenStale();
-        return;
+        return false;
     }
 
-    const QString path = QStringLiteral("/api/services/%1/%2").arg(domain, service);
     QNetworkRequest request(apiUrl(path));
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     request.setRawHeader("Accept", "application/json");
@@ -2325,6 +2355,7 @@ void WidgetCoordinator::callService(const QString &domain, const QString &servic
     reply->setProperty("kind", int(RequestService));
     reply->setProperty("token", m_accessToken);
     connect(reply, SIGNAL(finished()), this, SLOT(onReplyFinished()));
+    return true;
 }
 
 void WidgetCoordinator::applyStates(const QByteArray &data)

@@ -747,6 +747,7 @@ LovelaceCoordinator::LovelaceCoordinator(QObject *parent)
     , m_cameraStream(new HassCameraStream(this))
     , m_ignoreSslErrors(false)
     , m_wantRunning(false)
+    , m_liveUpdates(true)
     , m_ready(false)
     , m_busy(false)
     , m_statesLoaded(false)
@@ -1284,6 +1285,27 @@ void LovelaceCoordinator::stop()
     clearPendingConfirmation();
 }
 
+void LovelaceCoordinator::setLiveUpdates(bool live)
+{
+    if (m_liveUpdates == live)
+        return;
+    m_liveUpdates = live;
+    if (!m_wantRunning || !m_socket || !m_socket->authenticated())
+        return;
+    if (live) {
+        if (m_subscribeStatesId != 0)
+            return;
+        subscribeStates();
+        requestStates();
+    } else if (m_subscribeStatesId != 0) {
+        QJsonObject msg;
+        msg.insert(QStringLiteral("type"), QStringLiteral("unsubscribe_events"));
+        msg.insert(QStringLiteral("subscription"), m_subscribeStatesId);
+        m_socket->sendCommand(msg);
+        m_subscribeStatesId = 0;
+    }
+}
+
 void LovelaceCoordinator::clearForLogout()
 {
     m_entities.clear();
@@ -1387,7 +1409,9 @@ void LovelaceCoordinator::subscribeAll()
         requestFrontendDefaults();
         // Re-fetch states quietly. Skipping get_states on reconnect left
         // person / device_tracker cards stuck on values missed while offline.
-        requestStates();
+        // While live updates are off, turning them on fetches the states.
+        if (m_liveUpdates)
+            requestStates();
         // Under a startup hold the web path is not known yet. Loading now
         // would build Overview, including a card for every entity.
         if (!m_startupHold && (m_defaultsReady || m_explicitDashboard)) {
@@ -1418,10 +1442,9 @@ void LovelaceCoordinator::subscribeAll()
         fetchEnergyPrefs();
     }
 
-    QJsonObject subStates;
-    subStates.insert(QStringLiteral("type"), QStringLiteral("subscribe_events"));
-    subStates.insert(QStringLiteral("event_type"), QStringLiteral("state_changed"));
-    m_subscribeStatesId = m_socket->sendCommand(subStates);
+    m_subscribeStatesId = 0;
+    if (m_liveUpdates)
+        subscribeStates();
 
     QJsonObject subLovelace;
     subLovelace.insert(QStringLiteral("type"), QStringLiteral("subscribe_events"));
@@ -1442,6 +1465,14 @@ void LovelaceCoordinator::subscribeAll()
     subDevices.insert(QStringLiteral("type"), QStringLiteral("subscribe_events"));
     subDevices.insert(QStringLiteral("event_type"), QStringLiteral("device_registry_updated"));
     m_subscribeDevicesId = m_socket->sendCommand(subDevices);
+}
+
+void LovelaceCoordinator::subscribeStates()
+{
+    QJsonObject msg;
+    msg.insert(QStringLiteral("type"), QStringLiteral("subscribe_events"));
+    msg.insert(QStringLiteral("event_type"), QStringLiteral("state_changed"));
+    m_subscribeStatesId = m_socket->sendCommand(msg);
 }
 
 void LovelaceCoordinator::requestDashboards()
