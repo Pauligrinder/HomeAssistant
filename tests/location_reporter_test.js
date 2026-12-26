@@ -142,7 +142,11 @@ test("auto: two GPS fixes far away move us; the first one keeps the burst going"
     assert.strictEqual(fix(r, north(900), 20, r.now - 1000, "qt", 12.0), true) // its Qt copy
     assert.strictEqual(r.autoState.mode, "still")
     r.now += 5000
-    assert.strictEqual(fix(r, north(905), 18, r.now - 1000, "hybris"), true)
+    fix(r, north(905), 18, r.now - 1000, "hybris")                 // too soon to confirm
+    assert.strictEqual(r.autoState.mode, "still")
+    assert.strictEqual(r.stopped, 0)                               // the burst keeps looking
+    r.now += 30000
+    assert.strictEqual(fix(r, north(910), 18, r.now - 1000, "hybris"), true)
     assert.strictEqual(r.autoState.mode, "moving")
     assert.strictEqual(r.stopped, 1)
 })

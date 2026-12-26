@@ -25,9 +25,12 @@
 // can be tested outside QML (tests/auto_location_test.js).
 
 var MOVE_START_M = 400
-// Fixes needed to leave still, each from a separate measurement, at most
-// MOVE_VOTE_MAX_GAP_MS apart.
+// Fixes needed to leave still, each from a separate measurement, at least
+// MOVE_VOTE_MIN_GAP_MS and at most MOVE_VOTE_MAX_GAP_MS apart. A GPS that
+// re-acquires badly can repeat the same wrong place for a few seconds, so a
+// confirming fix right after the first one proves nothing.
 var MOVE_FIXES = 2
+var MOVE_VOTE_MIN_GAP_MS = 30 * 1000
 var MOVE_VOTE_MAX_GAP_MS = 5 * 60 * 1000
 // A fix older than this (another app's cache) does not drive the mode.
 var FIX_MAX_AGE_MS = 30 * 1000
@@ -159,7 +162,7 @@ function onWifi(st, ssid, now) {
 // kind: "gps" or "network"; fixAtMs: when it was measured (not received).
 // Returns the mode change, if any: { from, to, distM, samePlace }.
 // st.fixNote says what happened to a fix that changed nothing ("network",
-// "old", "copy", "vote"), st.fixDistM its distance from the anchor.
+// "old", "copy", "vote", "early": too soon after the vote), st.fixDistM its distance from the anchor.
 function onFix(st, lat, lon, accM, kind, fixAtMs, now) {
     var acc = accM > 0 ? accM : 0
     st.fixNote = ""
@@ -199,6 +202,10 @@ function onFix(st, lat, lon, accM, kind, fixAtMs, now) {
         }
         if (st.moveVotes > 0 && fixAtMs - st.moveVoteAtMs > MOVE_VOTE_MAX_GAP_MS)
             st.moveVotes = 0
+        if (st.moveVotes > 0 && fixAtMs - st.moveVoteAtMs < MOVE_VOTE_MIN_GAP_MS) {
+            st.fixNote = "early"
+            return null
+        }
         st.moveVotes += 1
         st.moveVoteAtMs = fixAtMs
         if (st.moveVotes < MOVE_FIXES) {
@@ -351,6 +358,7 @@ if (typeof module !== "undefined")
         wantsMoreFixes: wantsMoreFixes,
         MOVE_START_M: MOVE_START_M, STILL_AFTER_MS: STILL_AFTER_MS,
         FIX_MAX_AGE_MS: FIX_MAX_AGE_MS, MOVE_VOTE_MAX_GAP_MS: MOVE_VOTE_MAX_GAP_MS,
+        MOVE_VOTE_MIN_GAP_MS: MOVE_VOTE_MIN_GAP_MS,
         MOVING_SEEK_MS: MOVING_SEEK_MS, TRIGGER_MIN_GAP_MS: TRIGGER_MIN_GAP_MS,
         CELL_FORGET_MS: CELL_FORGET_MS, BACKOFF_MS: BACKOFF_MS
     }

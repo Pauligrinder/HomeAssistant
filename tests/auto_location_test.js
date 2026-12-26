@@ -21,8 +21,8 @@ function north(m) { return [HOME[0] + m / 111000, HOME[1]] }
 // A fresh GPS fix (measured now) at [lat, lon].
 function gps(st, p, t, acc) { return A.onFix(st, p[0], p[1], acc === undefined ? 10 : acc, "gps", t, t) }
 // A network (cell/Wi-Fi) estimate, measured now.
-// Two fresh GPS fixes 5 s apart at p: what leaving still takes.
-function moveTo(st, p, t) { gps(st, p, t); return gps(st, p, t + 5000) }
+// Two fresh GPS fixes 35 s apart at p: what leaving still takes.
+function moveTo(st, p, t) { gps(st, p, t); return gps(st, p, t + 35000) }
 function net(st, p, t, acc) { return A.onFix(st, p[0], p[1], acc === undefined ? 56 : acc, "network", t, t) }
 
 var tests = []
@@ -132,15 +132,18 @@ test("driving: still -> moving at 400 m (2 GPS fixes), then a burst a minute, th
     assert.strictEqual(ch, null)                       // one fix is a vote, not a move
     assert.strictEqual(st.fixNote, "vote")
     assert.strictEqual(A.wantsMoreFixes(st), true)
-    ch = gps(st, north(470), 2 * MIN + 5000)
+    ch = gps(st, north(460), 2 * MIN + 5000)           // too soon to confirm
+    assert.strictEqual(ch, null)
+    assert.strictEqual(st.fixNote, "early")
+    ch = gps(st, north(470), 2 * MIN + 35000)
     assert.deepStrictEqual([ch.from, ch.to], ["still", "moving"])
     // while moving, a burst every minute
-    assert.strictEqual(A.decide(st, 2 * MIN + 30000, STALE).seek, false)
-    var d = A.decide(st, 3 * MIN + 5000, STALE)
+    assert.strictEqual(A.decide(st, 3 * MIN, STALE).seek, false)
+    var d = A.decide(st, 3 * MIN + 35000, STALE)
     assert.strictEqual(d.seek, true)
     assert.strictEqual(d.reason, "moving")
     // keep driving 10 min, 700 m a minute
-    var t = 3 * MIN + 5000, m = 470
+    var t = 3 * MIN + 35000, m = 470
     for (var i = 0; i < 10; i++, t += MIN) {
         A.onSeekStart(st, t); m += 700
         gps(st, north(m), t + 10000)
@@ -374,8 +377,24 @@ test("still -> moving needs 2 separate GPS fixes, each 400 m beyond their accura
     gps(st, north(100), 2 * MIN + 5000, 20)
     gps(st, north(620), 2 * MIN + 10000, 20)
     assert.strictEqual(st.mode, "still")
-    var ch = gps(st, north(640), 2 * MIN + 15000, 20)
+    var ch = gps(st, north(640), 2 * MIN + 45000, 20)
     assert.deepStrictEqual([ch.from, ch.to], ["still", "moving"])
+})
+
+test("two far fixes seconds apart are no move: a bad re-acquire repeats itself", function() {
+    var st = A.newState()
+    gps(st, HOME, 0)
+    // after a failed burst indoors, the GPS comes back ~1 km off, twice
+    gps(st, north(1005), 10 * MIN, 20)
+    var ch = gps(st, north(1004), 10 * MIN + 1000, 21)
+    assert.strictEqual(ch, null)
+    assert.strictEqual(st.fixNote, "early")
+    assert.strictEqual(st.moveVotes, 1)
+    assert.strictEqual(A.wantsMoreFixes(st), true)  // the burst keeps looking
+    // 30 s later the fix is back home: the vote is gone, still stays
+    gps(st, north(30), 10 * MIN + 31000, 15)
+    assert.strictEqual(st.moveVotes, 0)
+    assert.strictEqual(st.mode, "still")
 })
 
 test("one vote asks for a confirming burst; a vote too old does not count", function() {
