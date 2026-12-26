@@ -78,6 +78,11 @@ Item {
     property double pendingLon: 0
     property double pendingAcc: 0
     property double pendingAtMs: 0
+    // When the held sample was measured: a second copy of the same estimate
+    // (Qt and Mlsdb, or Qt and hybris, deliver one fix twice) must not
+    // count as the agreeing second sample.
+    property double pendingFixAtMs: 0
+    property bool pendingHasTs: false
     property bool havePending: false
 
     // Auto mode state (AutoLocation.js) and log bookkeeping.
@@ -155,6 +160,37 @@ Item {
         reporter.pendingAtMs = 0
     }
 
+    function holdPending(latitude, longitude, acc, now, fixAtMs, hasTs) {
+        reporter.pendingLat = latitude
+        reporter.pendingLon = longitude
+        reporter.pendingAcc = acc
+        reporter.pendingAtMs = now
+        reporter.pendingFixAtMs = fixAtMs
+        reporter.pendingHasTs = hasTs
+        reporter.havePending = true
+    }
+
+    // The same estimate as the held one, delivered again (same measurement
+    // time, or the very same coordinates): not a second sample.
+    function isPendingCopy(latitude, longitude, fixAtMs, hasTs) {
+        if (hasTs && reporter.pendingHasTs
+                && Math.abs(fixAtMs - reporter.pendingFixAtMs) < 1000)
+            return true
+        return latitude === reporter.pendingLat && longitude === reporter.pendingLon
+    }
+
+    // Whether a fix comes from satellites. Hybris is the GPS provider; Qt's
+    // PositionSource passes on whichever GeoClue provider answered, and only
+    // GPS fixes carry altitude or speed (Mlsdb gives latitude/longitude).
+    function isGpsFix(src, speedMps, altitudeM) {
+        if (src === "hybris" || src === "gps")
+            return true
+        if (src !== "qt")
+            return false
+        return (altitudeM !== undefined && altitudeM !== null && isFinite(altitudeM))
+                || (speedMps !== undefined && speedMps !== null && isFinite(speedMps))
+    }
+
     function acceptFix(latitude, longitude, accuracy, timestampSec, source,
                        speedMps, altitudeM, courseDeg, verticalAccM) {
         if (!reporter.enabled || !hassClient || !hassClient.sensors)
@@ -228,22 +264,19 @@ Item {
             if (jump > reporter.confirmJumpM && !(acc > 0 && acc <= 35 && ageMs < 20000)) {
                 if (!reporter.havePending
                         || (now - reporter.pendingAtMs) > 45000) {
-                    reporter.pendingLat = latitude
-                    reporter.pendingLon = longitude
-                    reporter.pendingAcc = acc
-                    reporter.pendingAtMs = now
-                    reporter.havePending = true
+                    reporter.holdPending(latitude, longitude, acc, now, fixAtMs, hasTs)
                     console.log("Helmsman location: hold jump pendingM=",
                                 Math.round(jump), "acc=", acc, "src=", src)
+                    return false
+                }
+                if (reporter.isPendingCopy(latitude, longitude, fixAtMs, hasTs)) {
+                    console.log("Helmsman location: hold jump copy src=", src)
                     return false
                 }
                 var agree = reporter.approxMeters(reporter.pendingLat, reporter.pendingLon,
                                                   latitude, longitude)
                 if (agree > 75) {
-                    reporter.pendingLat = latitude
-                    reporter.pendingLon = longitude
-                    reporter.pendingAcc = acc
-                    reporter.pendingAtMs = now
+                    reporter.holdPending(latitude, longitude, acc, now, fixAtMs, hasTs)
                     console.log("Helmsman location: pending disagree agreeM=",
                                 Math.round(agree), "src=", src)
                     return false
@@ -285,13 +318,17 @@ Item {
         }
         hassClient.sensors.updateLocation(latitude, longitude, acc, -1,
                                           speed, alt, course, vacc)
+        var gpsFix = reporter.isGpsFix(src, speedMps, altitudeM)
         if (reporter.autoMode)
-            reporter.autoLogChange(Auto.onFix(reporter.autoState, latitude, longitude, now),
-                                   "fix acc=" + Math.round(acc) + " src=" + src)
+            reporter.autoFix(latitude, longitude, acc, gpsFix, src, fixAtMs, now)
 
-        // Fresh GPS-quality fix: end the burst early (keep running in live mode).
+        // Fresh GPS-quality fix: end the burst early (keep running in live
+        // mode). Auto waits for a GPS fix (a network estimate says nothing
+        // about movement) and for a second one when the first was far away.
         if (!reporter.liveLocation
-                && reporter.seeking && hasTs && ageMs < 30000 && acc > 0 && acc <= 75)
+                && reporter.seeking && hasTs && ageMs < 30000 && acc > 0 && acc <= 75
+                && (!reporter.autoMode
+                    || (gpsFix && !Auto.wantsMoreFixes(reporter.autoState))))
             reporter.stopSeek()
         return true
     }
@@ -323,6 +360,7 @@ Item {
         if (!reporter.canSelfSeek())
             return
         startDelayTimer.stop()
+        autoWakeTimer.stop()
         reporter.autoSeekStarted(reporter.autoReason)
         reporter.seeking = true
         reporter.lastSeekGotFix = false
@@ -357,10 +395,32 @@ Item {
         if (change)
             reporter.autoLog(change.from + "->" + change.to
                              + (change.distM >= 0 ? " distM=" + change.distM : "")
+                             + (change.samePlace ? " same place (stay kept)" : "")
                              + " on " + why)
     }
 
-    // Whether auto wants a burst now; logs why not when that changes.
+    // An accepted fix, for the mode. Logs mode changes, move votes, and
+    // fixes it ignored that would otherwise have looked like a move.
+    function autoFix(latitude, longitude, acc, gpsFix, src, fixAtMs, now) {
+        var st = reporter.autoState
+        var why = "fix acc=" + Math.round(acc) + " src=" + src
+        var change = Auto.onFix(st, latitude, longitude, acc,
+                                gpsFix ? "gps" : "network", fixAtMs, now)
+        if (change) {
+            reporter.autoLogChange(change, why)
+        } else if (st.fixNote === "vote") {
+            reporter.autoLog("move vote distM=" + st.fixDistM + " on " + why)
+        } else if ((st.fixNote === "network" || st.fixNote === "old")
+                   && st.fixDistM >= Auto.MOVE_START_M) {
+            reporter.autoLog("ignored " + st.fixNote + " fix distM=" + st.fixDistM
+                             + " ageS=" + Math.round((now - fixAtMs) / 1000) + " " + why)
+        }
+    }
+
+    // Whether auto wants a burst now; logs why not when that changes (not
+    // "fresh": that is every tick). A wait shorter than the stale-check
+    // tick is timed exactly, so the moving cadence stays at ~55 s instead
+    // of slipping to the tick after next.
     function autoDecide() {
         var d = Auto.decide(reporter.autoState, reporter.nowMs(), reporter.staleMs())
         if (d.seek) {
@@ -368,9 +428,14 @@ Item {
             reporter.autoLastSkip = ""
             return true
         }
+        if (d.waitMs > 0 && d.waitMs < reporter.staleCheckMs) {
+            autoWakeTimer.interval = Math.ceil(d.waitMs) + 250
+            autoWakeTimer.restart()
+        }
         if (d.reason !== reporter.autoLastSkip) {
             reporter.autoLastSkip = d.reason
-            reporter.autoLog("wait reason=" + d.reason + " nextInS=" + Math.round(d.waitMs / 1000))
+            if (d.reason !== "fresh")
+                reporter.autoLog("wait reason=" + d.reason + " nextInS=" + Math.round(d.waitMs / 1000))
         }
         return false
     }
@@ -387,15 +452,24 @@ Item {
         if (!reporter.autoMode)
             return
         var now = reporter.nowMs()
+        var st = reporter.autoState
         var tookS = Math.round((now - reporter.lastSeekAtMs) / 1000)
+        // Only a fresh GPS fix counts: a network estimate or another app's
+        // cached fix does not show where we are now.
+        var gotGps = st.seekGotFix
         // Cut short because reporting stopped (back on home Wi-Fi, switched
         // off): not a burst that failed to find us, so no backoff step.
-        if (!reporter.enabled && !reporter.lastSeekGotFix) {
+        if (!reporter.enabled && !gotGps) {
             reporter.autoLog("burst cancelled tookS=" + tookS)
             return
         }
-        var change = Auto.onSeekEnd(reporter.autoState, reporter.lastSeekGotFix, now)
-        reporter.autoLog("burst end gotFix=" + reporter.lastSeekGotFix + " tookS=" + tookS)
+        var change = Auto.onSeekEnd(st, gotGps, now)
+        reporter.autoLog("burst end gps=" + gotGps
+                         + " anyFix=" + reporter.lastSeekGotFix + " tookS=" + tookS
+                         + (st.mode === "still"
+                            ? " checks=" + st.stillChecks + " safetyMin="
+                              + Math.round(Auto.stillStaleMs(st, reporter.staleMs()) / 60000)
+                            : ""))
         reporter.autoLogChange(change, "failed bursts")
     }
 
@@ -471,6 +545,7 @@ Item {
         if (reporter.seeking)
             reporter.stopSeek()
         startDelayTimer.stop()
+        autoWakeTimer.stop()
         reporter.autoSeekStarted("refresh")
         reporter.seeking = true
         reporter.lastSeekGotFix = false
@@ -496,6 +571,13 @@ Item {
             if (reporter.canSelfSeek())
                 reporter.startSeek()
         }
+    }
+
+    // Auto: the next decision when it is due before the next stale tick.
+    Timer {
+        id: autoWakeTimer
+        repeat: false
+        onTriggered: reporter.autoMaybeSeek()
     }
 
     Timer {
@@ -610,6 +692,7 @@ Item {
             reporter.autoState = Auto.newState()
             reporter.autoStill = true
             reporter.autoLastSkip = ""
+            autoWakeTimer.stop()
             // Read the setting itself: the autoMode binding may not have
             // caught up with this change yet.
             if (hassClient.sensors.locationPreset === 3)

@@ -8,11 +8,16 @@
 // still  - no periodic bursts. A burst runs when something suggests we
 //          moved: a cell tower not seen in the last half hour, a Wi-Fi
 //          network change, or the stale interval as a safety net.
-// moving - entered when a fix is MOVE_START_M or more from where we were
+// moving - entered when MOVE_FIXES fresh GPS fixes in a row are
+//          MOVE_START_M or more (minus their accuracy) from where we were
 //          still. A burst runs every MOVING_SEEK_MS (skipped while other
 //          apps' fixes keep arriving). Back to still once fixes stay within
 //          STILL_RADIUS_M for STILL_AFTER_MS, or after MOVING_FAILS_TO_STILL
 //          bursts in a row found nothing.
+//
+// Only fresh GPS fixes drive the mode: network (cell/Wi-Fi) estimates are
+// off by hundreds of metres and arrive twice (Mlsdb and Qt copies of one
+// estimate), and cached fixes from other apps describe the past.
 //
 // Bursts that find nothing back off (BACKOFF_MS) instead of retrying every
 // 75 s; a movement trigger skips the backoff, so a real move is never
@@ -20,6 +25,15 @@
 // can be tested outside QML (tests/auto_location_test.js).
 
 var MOVE_START_M = 400
+// Fixes needed to leave still, each from a separate measurement, at most
+// MOVE_VOTE_MAX_GAP_MS apart.
+var MOVE_FIXES = 2
+var MOVE_VOTE_MAX_GAP_MS = 5 * 60 * 1000
+// A fix older than this (another app's cache) does not drive the mode.
+var FIX_MAX_AGE_MS = 30 * 1000
+// Two fixes this close in time are copies of one measurement (hybris and
+// Qt deliver the same fix; timestamps have whole seconds).
+var SAME_FIX_MS = 500
 var STILL_RADIUS_M = 150
 var STILL_AFTER_MS = 5 * 60 * 1000
 // A little under the 60 s stale-check tick that asks, so a tick firing a
@@ -45,7 +59,16 @@ function newState() {
         lastSeekAtMs: -1,
         failures: 0,
         trigger: "",          // pending movement trigger ("" = none)
-        stillChecks: 0,       // stale checks since we became still
+        stillChecks: 0,       // still bursts since we last moved
+        stayChecks: 0,        // most still checks reached in this stay
+        // where the current (or last) stay is: a stop within MOVE_START_M
+        // of it continues the stay instead of starting a new one
+        stillLat: 0, stillLon: 0, haveStillPlace: false,
+        moveVotes: 0,         // fresh GPS fixes in a row far from the anchor
+        moveVoteAtMs: -1,
+        seekGotFix: false,    // this burst produced a fresh GPS fix
+        fixNote: "",          // what onFix did with the last fix, for the log
+        fixDistM: -1,
         lastCell: "",
         cells: {},            // cell key -> last seen (ms)
         stayCells: {},        // cells seen while still here (this stay)
@@ -110,10 +133,10 @@ function onCell(st, key, now) {
     // of the stay: towers taking turns over hours are not a move.
     if (st.mode === "still")
         st.stayCells[key] = now
-    if (result === "new") {
+    // A trigger asks for a burst; only a fix that shows real movement
+    // resets the still interval (onFix).
+    if (result === "new")
         st.trigger = "cell"
-        st.stillChecks = 0
-    }
     return result
 }
 
@@ -129,61 +152,129 @@ function onWifi(st, ssid, now) {
         return false
     st.lastWifi = s
     st.trigger = "wifi"
-    st.stillChecks = 0
     return true
 }
 
-// An accepted (posted) fix, from a burst or from another app. Returns the
-// mode change, if any: { from, to, distM }.
-function onFix(st, lat, lon, now) {
-    st.lastFixAtMs = now
-    st.failures = 0
-    if (!st.haveAnchor) {
-        st.anchorLat = lat
-        st.anchorLon = lon
-        st.anchorAtMs = now
-        st.haveAnchor = true
+// An accepted (posted) fix, from a burst or from another app.
+// kind: "gps" or "network"; fixAtMs: when it was measured (not received).
+// Returns the mode change, if any: { from, to, distM, samePlace }.
+// st.fixNote says what happened to a fix that changed nothing ("network",
+// "old", "copy", "vote"), st.fixDistM its distance from the anchor.
+function onFix(st, lat, lon, accM, kind, fixAtMs, now) {
+    var acc = accM > 0 ? accM : 0
+    st.fixNote = ""
+    st.fixDistM = st.haveAnchor ? Math.round(meters(st.anchorLat, st.anchorLon, lat, lon)) : -1
+    if (kind !== "gps") {
+        st.fixNote = "network"
         return null
     }
-    var d = meters(st.anchorLat, st.anchorLon, lat, lon)
-    if (st.mode === "still") {
-        if (d >= MOVE_START_M) {
-            st.mode = "moving"
-            st.stillChecks = 0
-            st.anchorLat = lat
-            st.anchorLon = lon
-            st.anchorAtMs = now
-            return { from: "still", to: "moving", distM: Math.round(d) }
-        }
+    if (now - fixAtMs > FIX_MAX_AGE_MS) {
+        st.fixNote = "old"
         return null
+    }
+    var copy = st.lastFixAtMs >= 0 && Math.abs(fixAtMs - st.lastFixAtMs) < SAME_FIX_MS
+    if (fixAtMs > st.lastFixAtMs)
+        st.lastFixAtMs = fixAtMs
+    st.failures = 0
+    st.seekGotFix = true
+    if (!st.haveAnchor) {
+        setAnchor(st, lat, lon, fixAtMs)
+        if (st.mode === "still")
+            setStillPlace(st)
+        return null
+    }
+    var d = st.fixDistM
+    if (st.mode === "still") {
+        // real movement (not GPS noise indoors): the safety net starts over
+        if (d - acc >= STILL_RADIUS_M)
+            st.stillChecks = 0
+        if (d - acc < MOVE_START_M) {
+            if (!copy)
+                st.moveVotes = 0
+            return null
+        }
+        if (copy) {
+            st.fixNote = "copy"
+            return null
+        }
+        if (st.moveVotes > 0 && fixAtMs - st.moveVoteAtMs > MOVE_VOTE_MAX_GAP_MS)
+            st.moveVotes = 0
+        st.moveVotes += 1
+        st.moveVoteAtMs = fixAtMs
+        if (st.moveVotes < MOVE_FIXES) {
+            st.fixNote = "vote"
+            return null
+        }
+        st.mode = "moving"
+        st.moveVotes = 0
+        st.stillChecks = 0
+        setAnchor(st, lat, lon, fixAtMs)
+        return { from: "still", to: "moving", distM: d }
     }
     // moving
     if (d > STILL_RADIUS_M) {
-        st.anchorLat = lat
-        st.anchorLon = lon
-        st.anchorAtMs = now
+        setAnchor(st, lat, lon, fixAtMs)
         return null
     }
-    if (now - st.anchorAtMs >= STILL_AFTER_MS) {
-        enterStill(st)
-        return { from: "moving", to: "still", distM: Math.round(d) }
+    if (fixAtMs - st.anchorAtMs >= STILL_AFTER_MS) {
+        var same = enterStill(st)
+        return { from: "moving", to: "still", distM: d, samePlace: same }
     }
     return null
 }
 
-// A new place: its own towers, and the safety net back at its start.
-function enterStill(st) {
-    st.mode = "still"
-    st.stillChecks = 0
-    st.stayCells = {}
+function setAnchor(st, lat, lon, atMs) {
+    st.anchorLat = lat
+    st.anchorLon = lon
+    st.anchorAtMs = atMs
+    st.haveAnchor = true
 }
 
-// reason: what decide() gave ("stale" counts as a still check).
+function setStillPlace(st) {
+    st.stillLat = st.anchorLat
+    st.stillLon = st.anchorLon
+    st.haveStillPlace = true
+}
+
+// Still again, at the anchor. Back where the last stay was (a false move,
+// a walk round the block): the stay goes on, with its towers and its
+// safety-net interval. Somewhere new: its own towers, safety net from the
+// start. Returns whether it is the same place.
+function enterStill(st) {
+    st.mode = "still"
+    st.moveVotes = 0
+    var same = st.haveStillPlace && st.haveAnchor
+            && meters(st.stillLat, st.stillLon, st.anchorLat, st.anchorLon) < MOVE_START_M
+    if (same) {
+        st.stillChecks = st.stayChecks
+    } else {
+        st.stillChecks = 0
+        st.stayChecks = 0
+        st.stayCells = {}
+    }
+    if (st.haveAnchor)
+        setStillPlace(st)
+    return same
+}
+
+// reason: what decide() gave. Every still burst (safety net or a cell /
+// Wi-Fi trigger) counts as a still check; a fix showing movement resets
+// the count (onFix).
 function onSeekStart(st, now, reason) {
     st.lastSeekAtMs = now
     st.trigger = ""
-    if (reason === "stale" && st.mode === "still")
+    st.seekGotFix = false
+    if (st.mode === "still"
+            && (reason === "stale" || reason === "cell" || reason === "wifi")) {
         st.stillChecks += 1
+        st.stayChecks = Math.max(st.stayChecks, st.stillChecks)
+    }
+}
+
+// Whether a running burst should go on after a good fix: one fix far
+// away is not a move yet, the next one decides.
+function wantsMoreFixes(st) {
+    return st.mode === "still" && st.moveVotes > 0
 }
 
 // The stale interval while still: doubled per check that found nothing new.
@@ -197,8 +288,8 @@ function onSeekEnd(st, gotFix, now) {
         return null
     st.failures += 1
     if (st.mode === "moving" && st.failures >= MOVING_FAILS_TO_STILL) {
-        enterStill(st)
-        return { from: "moving", to: "still", distM: -1 }
+        var same = enterStill(st)
+        return { from: "moving", to: "still", distM: -1, samePlace: same }
     }
     return null
 }
@@ -210,8 +301,9 @@ function backoffMs(failures) {
 }
 
 // Whether to start a burst now. Returns { seek, reason, waitMs }:
-// reason is the trigger ("cell", "wifi"), "moving", "stale", "first", or
-// why not ("trigger-gap", "backoff", "fresh").
+// reason is the trigger ("cell", "wifi"), "moving", "confirm" (one fix
+// far away, look again), "stale", "first", or why not ("trigger-gap",
+// "backoff", "fresh"). waitMs: when to ask again.
 function decide(st, now, staleMs) {
     var sinceSeek = st.lastSeekAtMs >= 0 ? now - st.lastSeekAtMs : Infinity
     var sinceFix = st.lastFixAtMs >= 0 ? now - st.lastFixAtMs : Infinity
@@ -234,6 +326,13 @@ function decide(st, now, staleMs) {
             return { seek: true, reason: "moving", waitMs: 0 }
         return { seek: false, reason: "fresh", waitMs: MOVING_SEEK_MS - since }
     }
+    // still, one fix far away and the burst ended before a second: look
+    // again soon instead of at the next safety check
+    if (st.moveVotes > 0 && now - st.moveVoteAtMs <= MOVE_VOTE_MAX_GAP_MS) {
+        if (sinceSeek >= MOVING_SEEK_MS)
+            return { seek: true, reason: "confirm", waitMs: 0 }
+        return { seek: false, reason: "fresh", waitMs: MOVING_SEEK_MS - sinceSeek }
+    }
     // still: a check that found nothing (indoors) counts as a check too, so
     // the safety net does not turn into the 75 s retry loop
     var still = stillStaleMs(st, staleMs)
@@ -249,7 +348,9 @@ if (typeof module !== "undefined")
         newState: newState, onCell: onCell, onWifi: onWifi, onFix: onFix,
         onSeekStart: onSeekStart, onSeekEnd: onSeekEnd, decide: decide,
         backoffMs: backoffMs, meters: meters, tag: tag, stillStaleMs: stillStaleMs,
+        wantsMoreFixes: wantsMoreFixes,
         MOVE_START_M: MOVE_START_M, STILL_AFTER_MS: STILL_AFTER_MS,
+        FIX_MAX_AGE_MS: FIX_MAX_AGE_MS, MOVE_VOTE_MAX_GAP_MS: MOVE_VOTE_MAX_GAP_MS,
         MOVING_SEEK_MS: MOVING_SEEK_MS, TRIGGER_MIN_GAP_MS: TRIGGER_MIN_GAP_MS,
         CELL_FORGET_MS: CELL_FORGET_MS, BACKOFF_MS: BACKOFF_MS
     }

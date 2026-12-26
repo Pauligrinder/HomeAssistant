@@ -539,12 +539,14 @@ Item {
         onTriggered: root.pingWidgetPresent()
     }
 
+    // While shown, ask the app to fetch fresh states (it no longer polls
+    // every 8 s just because this widget exists).
     Timer {
         id: refreshTimer
         interval: 30000
         repeat: true
         running: root.active
-        onTriggered: root.fetchEntities()
+        onTriggered: root.refresh()
     }
 
     DBusInterface {
