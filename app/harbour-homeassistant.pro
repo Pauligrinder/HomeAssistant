@@ -12,6 +12,7 @@ QMAKE_RPATHDIR += /usr/share/harbour-helmsman/lib
 
 SOURCES += \
     src/appsettings.cpp \
+    src/displaywatcher.cpp \
     src/harbour-homeassistant.cpp \
     src/helmsmani18n.cpp \
     src/helmsmanlog.cpp \
@@ -22,10 +23,12 @@ SOURCES += \
     src/lovelacecoordinator.cpp \
     src/mdiiconrenderer.cpp \
     src/sensorcoordinator.cpp \
+    src/unifiedpushconnector.cpp \
     src/widgetcoordinator.cpp
 
 HEADERS += \
     src/appsettings.h \
+    src/displaywatcher.h \
     src/helmsmani18n.h \
     src/helmsmanlog.h \
     src/hasscamerastream.h \
@@ -35,6 +38,7 @@ HEADERS += \
     src/lovelacecoordinator.h \
     src/mdiiconrenderer.h \
     src/sensorcoordinator.h \
+    src/unifiedpushconnector.h \
     src/widgetcoordinator.h
 
 RESOURCES += mdi.qrc

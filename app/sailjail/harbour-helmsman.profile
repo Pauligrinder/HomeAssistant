@@ -11,6 +11,12 @@
 dbus-user.own org.helmsman.harbour-helmsman
 dbus-user.own org.helmsman.harbour-helmsman.ui
 
+# UnifiedPush notifications: talk to the distributor app and own the connector
+# name it calls back on. Listed here rather than as a Sailjail permission
+# because that permission file only exists where a distributor installs it.
+dbus-user.talk org.unifiedpush.Distributor.*
+dbus-user.own org.unifiedpush.Connector.helmsman
+
 noblacklist /opt/wpe-sfos
 noblacklist /usr/libexec/wpe-webkit-2.0
 noblacklist /usr/lib64/wpe-compat

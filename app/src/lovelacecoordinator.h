@@ -120,6 +120,9 @@ public slots:
 
     void start();
     void stop();
+    // Off: Home Assistant stops sending every state change. On again: states
+    // are fetched once to catch up.
+    void setLiveUpdates(bool live);
     void clearForLogout();
     void refresh();
     void selectViewByPath(const QString &path);
@@ -291,6 +294,7 @@ private:
     void setReady(bool ready);
     void setError(const QString &message);
     void subscribeAll();
+    void subscribeStates();
     void requestDashboards();
     void requestPanels();
     void requestConfig();
@@ -394,6 +398,7 @@ private:
     QString m_accessToken;
     bool m_ignoreSslErrors;
     bool m_wantRunning;
+    bool m_liveUpdates;
     bool m_ready;
     bool m_busy;
     bool m_statesLoaded;
