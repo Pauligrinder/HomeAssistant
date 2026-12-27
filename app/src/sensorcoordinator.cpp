@@ -49,6 +49,15 @@ const double kAccuracyImproveMeters = 15.0;
 const int kLocationPresetBatterySaver = 0;
 const int kLocationPresetBalanced = 1;
 const int kLocationPresetAccurate = 2;
+// Auto (LocationReporter.qml / AutoLocation.js) decides when to run a GPS
+// burst; once a fix is in hand it is posted and zoned like balanced.
+const int kLocationPresetAuto = 3;
+
+// The preset whose posting and zone rules apply: auto posts like balanced.
+int postingPreset(int preset)
+{
+    return preset == kLocationPresetAuto ? kLocationPresetBalanced : preset;
+}
 const int kLocationStaleMinutesDefault = 15;
 const int kLocationStaleMinutesMin = 5;
 const int kLocationStaleMinutesMax = 60;
@@ -464,11 +473,12 @@ double SensorCoordinator::zoneExpandMeters(double accuracyMeters) const
         return 0;
     // Battery saver: strict radius — no extra GPS, no soft boundary that
     // would flip zones on fat cell/Wi‑Fi circles.
-    if (m_locationPreset == kLocationPresetBatterySaver)
+    const int preset = postingPreset(m_locationPreset);
+    if (preset == kLocationPresetBatterySaver)
         return 0;
     // Balanced: modest Android-style expand, capped so noisy MLS fixes
     // cannot swallow neighbouring zones.
-    if (m_locationPreset == kLocationPresetBalanced)
+    if (preset == kLocationPresetBalanced)
         return qMin(accuracyMeters, 75.0);
     // Accurate: full containsWithAccuracy (radius + horizontal accuracy).
     return accuracyMeters;
@@ -572,7 +582,7 @@ QString SensorCoordinator::computeLocationZone() const
 
 int SensorCoordinator::activeLocationPreset() const
 {
-    return m_liveLocationActive ? kLocationPresetAccurate : m_locationPreset;
+    return m_liveLocationActive ? kLocationPresetAccurate : postingPreset(m_locationPreset);
 }
 
 int SensorCoordinator::duplicateSuppressMs() const
@@ -646,7 +656,7 @@ void SensorCoordinator::loadPersistedState()
     if (settings.contains(QStringLiteral("locationPreset")))
         m_locationPreset = qBound(kLocationPresetBatterySaver,
                                   settings.value(QStringLiteral("locationPreset")).toInt(),
-                                  kLocationPresetAccurate);
+                                  kLocationPresetAuto);
     if (settings.contains(QStringLiteral("locationStaleMinutes")))
         m_locationStaleMinutes = clampLocationStaleMinutes(
                 settings.value(QStringLiteral("locationStaleMinutes")).toInt());
@@ -756,7 +766,7 @@ void SensorCoordinator::setLocationEnabled(bool enabled)
 
 void SensorCoordinator::setLocationPreset(int preset)
 {
-    preset = qBound(kLocationPresetBatterySaver, preset, kLocationPresetAccurate);
+    preset = qBound(kLocationPresetBatterySaver, preset, kLocationPresetAuto);
     if (m_locationPreset == preset)
         return;
     m_locationPreset = preset;
