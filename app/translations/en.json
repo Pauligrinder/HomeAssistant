@@ -362,5 +362,16 @@
   "widget_unavailable_sentence": "Widget unavailable.",
   "download_to_device": "Download to device",
   "media_saved_to_device": "Saved to %1",
-  "media_save_failed": "Could not save image"
+  "media_save_failed": "Could not save image",
+  "unified_push": "Notifications through UnifiedPush",
+  "unified_push_active": "Working through %1. The connection to Home Assistant closes while the display is off.",
+  "unified_push_failed": "The UnifiedPush app did not accept the registration. Restart Helmsman to try again. Notifications use the direct connection until then.",
+  "unified_push_help": "Saves battery: a UnifiedPush app such as Foghorn receives the notifications, so the connection to Home Assistant can close while the display is off. The text passes unencrypted through its push server.",
+  "unified_push_no_distributor": "No UnifiedPush app found. Install one, for example Foghorn, and restart Helmsman.",
+  "unified_push_waiting": "Waiting for an address from the UnifiedPush app. Notifications use the direct connection until then.",
+  "unified_push_last_received": "Last notification from Home Assistant: %1",
+  "unified_push_not_delivered": "Not working: %1 accepted a test message, but it did not arrive. Notifications use the direct connection. Helmsman keeps trying.",
+  "unified_push_refused": "Not working: %1 refused a test message. The server must accept messages without a login. Notifications use the direct connection. Helmsman keeps trying.",
+  "unified_push_testing": "Setting up and testing %1. Notifications use the direct connection until it works.",
+  "unified_push_ready": "Ready through %1, but no notification from Home Assistant has come this way yet. They do once the display has been off for a while."
 }

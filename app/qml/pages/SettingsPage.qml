@@ -430,6 +430,38 @@ Page {
                         }
 
                         TextSwitch {
+                            text: i18n.translation("unified_push")
+                            automaticCheck: false
+                            checked: hassClient.unifiedPushEnabled
+                            description: {
+                                var server = hassClient.unifiedPushServer
+                                switch (hassClient.unifiedPushState) {
+                                case "active":
+                                    return i18n.translation("unified_push_active").arg(server) + "\n"
+                                            + i18n.translation("unified_push_last_received")
+                                              .arg(Format.formatDate(hassClient.unifiedPushLastReceived,
+                                                                     Formatter.Timepoint))
+                                case "ready":
+                                    return i18n.translation("unified_push_ready").arg(server)
+                                case "waiting":
+                                    return server.length > 0
+                                            ? i18n.translation("unified_push_testing").arg(server)
+                                            : i18n.translation("unified_push_waiting")
+                                case "refused":
+                                    return i18n.translation("unified_push_refused").arg(server)
+                                case "not_delivered":
+                                    return i18n.translation("unified_push_not_delivered").arg(server)
+                                case "no_distributor":
+                                    return i18n.translation("unified_push_no_distributor")
+                                case "failed":
+                                    return i18n.translation("unified_push_failed")
+                                }
+                                return i18n.translation("unified_push_help")
+                            }
+                            onClicked: hassClient.unifiedPushEnabled = !checked
+                        }
+
+                        TextSwitch {
                             text: i18n.translation("cover_live_location_button")
                             automaticCheck: false
                             checked: hassClient.sensors

@@ -21,7 +21,9 @@ class QNetworkAccessManager;
 class QNetworkReply;
 class QNetworkRequest;
 class HassPushChannel;
+class DisplayWatcher;
 class HassWebsocket;
+class UnifiedPushConnector;
 class LovelaceCoordinator;
 
 class HassClient : public QObject
@@ -62,6 +64,13 @@ class HassClient : public QObject
     Q_PROPERTY(WidgetCoordinator *widget READ widget CONSTANT)
     Q_PROPERTY(LovelaceCoordinator *lovelace READ lovelace CONSTANT)
     Q_PROPERTY(bool coverNotificationsEnabled READ coverNotificationsEnabled WRITE setCoverNotificationsEnabled NOTIFY coverNotificationsEnabledChanged)
+    Q_PROPERTY(bool unifiedPushEnabled READ unifiedPushEnabled WRITE setUnifiedPushEnabled NOTIFY unifiedPushEnabledChanged)
+    // ready: a test message came back, but nothing from Home Assistant yet.
+    // off | waiting | ready | active | no_distributor | refused | not_delivered | failed
+    Q_PROPERTY(QString unifiedPushState READ unifiedPushState NOTIFY unifiedPushStateChanged)
+    // Host name only: the full address is a secret.
+    Q_PROPERTY(QString unifiedPushServer READ unifiedPushServer NOTIFY unifiedPushStateChanged)
+    Q_PROPERTY(QDateTime unifiedPushLastReceived READ unifiedPushLastReceived NOTIFY unifiedPushStateChanged)
     Q_PROPERTY(bool nativeDashboardEnabled READ nativeDashboardEnabled WRITE setNativeDashboardEnabled NOTIFY nativeDashboardEnabledChanged)
     // When true, NativeHomePage shows a pulley item to flip native/web mode.
     Q_PROPERTY(bool dashboardModeToggleEnabled READ dashboardModeToggleEnabled WRITE setDashboardModeToggleEnabled NOTIFY dashboardModeToggleEnabledChanged)
@@ -117,6 +126,10 @@ public:
     WidgetCoordinator *widget() const;
     LovelaceCoordinator *lovelace() const;
     bool coverNotificationsEnabled() const;
+    bool unifiedPushEnabled() const;
+    QString unifiedPushState() const;
+    QString unifiedPushServer() const;
+    QDateTime unifiedPushLastReceived() const;
     bool nativeDashboardEnabled() const;
     bool dashboardModeToggleEnabled() const;
     int detailsLevel() const;
@@ -142,6 +155,7 @@ public:
     void setExternalUrl(const QString &url);
     void setHomeWifiSsid(const QString &ssid);
     void setCoverNotificationsEnabled(bool enabled);
+    void setUnifiedPushEnabled(bool enabled);
     void setNativeDashboardEnabled(bool enabled);
     void setDashboardModeToggleEnabled(bool enabled);
     void setDetailsLevel(int level);
@@ -213,6 +227,8 @@ signals:
     void otpRequired();
     void loginFailed(const QString &message);
     void coverNotificationsEnabledChanged();
+    void unifiedPushEnabledChanged();
+    void unifiedPushStateChanged();
     void nativeDashboardEnabledChanged();
     void dashboardModeToggleEnabledChanged();
     void detailsLevelChanged();
@@ -243,6 +259,13 @@ private slots:
     void onWidgetStartTimeout();
     void onDiagHeartbeatTimeout();
     void onMobileAppDeleted();
+    void onUnifiedPushEndpointChanged();
+    void onUnifiedPushStatusChanged();
+    void onUnifiedPushNotification(const QString &title,
+                                   const QString &message,
+                                   const QVariantMap &data);
+    void onPushRegistrationFinished();
+    void updateRealtimePause();
     void configureWidget();
     void configureRealtime();
     void configureSensors();
@@ -304,6 +327,12 @@ private:
     void ensureDeviceName();
     void ensureMobileAppRegistration();
     void registerMobileApp();
+    QJsonObject registrationDetails() const;
+    // Tell Home Assistant where to send notifications while no socket is open.
+    void syncPushRegistration();
+    bool pushRegistered() const;
+    bool notificationsWithoutSocket() const;
+    void applyRealtimePause();
     void startPushChannel();
     void stopPushChannel();
     void requestHaProfileLanguage();
@@ -334,6 +363,8 @@ private:
     LovelaceCoordinator *m_lovelace;
     SensorCoordinator *m_sensors;
     WidgetCoordinator *m_widget;
+    DisplayWatcher *m_display;
+    UnifiedPushConnector *m_unifiedPush;
     RequestKind m_pendingKind;
     QNetworkReply *m_pendingReply;
     QTimer m_endpointDebounceTimer;
@@ -353,6 +384,8 @@ private:
     bool m_testingConnection;
     bool m_testIgnoreSslErrors;
     bool m_pendingPushAfterRefresh;
+    bool m_realtimePaused;
+    bool m_socketPaused;
     bool m_coverNotificationsEnabled;
     bool m_nativeDashboardEnabled;
     bool m_dashboardModeToggleEnabled;
@@ -372,6 +405,8 @@ private:
     int m_pushRefreshFailures;
     int m_port;
     QNetworkReply *m_testReply;
+    QNetworkReply *m_pushRegistrationReply;
+    qint64 m_pushRegistrationRetryAtMs;
     QString m_testEndpoint;
     QString m_host;
     QString m_baseUrl;
@@ -400,6 +435,9 @@ private:
     QString m_webhookSecret;
     QString m_cloudhookUrl;
     QString m_remoteUiUrl;
+    // The push address Home Assistant last confirmed, and for which webhook.
+    QString m_haPushUrl;
+    QString m_haPushWebhook;
 };
 
 #endif
