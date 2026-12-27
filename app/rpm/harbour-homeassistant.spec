@@ -4,7 +4,7 @@
 
 Name:       harbour-helmsman
 Summary:    Semi-native Home Assistant client
-Version:    0.6.15
+Version:    0.6.16
 Release:    1
 License:    ASL 2.0
 URL:        https://github.com
@@ -91,6 +91,10 @@ done
 %config %{_sysconfdir}/sailjail/permissions/%{name}.profile
 
 %changelog
+* Sun Dec 27 2026 Pauli Kettunen <pauligrinder@gmail.com> - 0.6.16-1
+- Pause live state updates and widget polling while the display is off, with optional UnifiedPush notifications (thanks @Paludan / Lee Paludan).
+- Add Auto location mode that only runs GPS when the phone moves, and serialize Events view widget entity fetches (thanks @Paludan / Lee Paludan).
+
 * Wed Dec 23 2026 Pauli Kettunen <pauligrinder@gmail.com> - 0.6.15-1
 - Add Entity details level setting (Minimal / Some / A bit more / Everything) and hide redundant pulley items.
 - Show full supported device controls on the details page (including light effects, flash, and per-domain controls).
